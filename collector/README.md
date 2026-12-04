@@ -18,11 +18,13 @@ python cli.py
 |---|---|---|
 | `1` | 收集人物资料 | — |
 | `2` | 查看已有资料 | — |
-| `3` | 管理语料库（M2） | — |
+| `3` | 语料库维护（后台） | `python scripts/fetch_page.py` |
 | `4` | CTEXT 账号 | `python scripts/ctext_login.py --check` |
 | `5` | 设置（M6） | — |
 | `6` | 自检 | `python cli.py --selftest` |
 | `Q` | 退出 | — |
+
+调试脚本：`python scripts/locate.py 苏轼`（只定位不收集）
 
 ## 自检做什么
 
@@ -31,7 +33,8 @@ python cli.py
 | 运行环境 | Python 版本、终端宽度、输出目录可写 |
 | CBDB | 检索「苏轼」、解析人物详情 |
 | CTEXT | 登录态、取《论语·学而》；未登录时询问并引导登录 |
-| 离线语料 | M2 实现前标记为跳过 |
+| 网络 | 系统代理状态、维基文库与 Kanripo 连通性 |
+| 离线语料 | 标记为跳过 |
 
 ## 目录
 
@@ -40,31 +43,59 @@ collector/
 ├─ cli.py                  # 入口
 ├─ src/
 │  ├─ config.py            # 路径与常量
+│  ├─ net.py               # 统一网络层（失败暂停，提示开 VPN）
 │  ├─ db.py                # SQLite（CBDB 缓存 / 后续全文索引）
+│  ├─ corpus.py            # 本地语料缓存（corpus/wikisource）
 │  ├─ entity.py            # 人物实体模型
-│  ├─ export.py            # 落盘
+│  ├─ extract.py           # 本传切分、旁及提取
+│  ├─ locate.py            # 正史定位（本传 / 旁及 / 整卷扫描）
+│  ├─ export.py            # 落盘与 manifest
 │  ├─ sources/
 │  │  ├─ cbdb.py           # CBDB 候选与详情
-│  │  └─ ctext.py          # CTEXT 登录、书目、取正文
+│  │  ├─ ctext.py          # CTEXT 登录、书目、取正文
+│  │  ├─ wikidata.py       # 补「字」（P1782）等
+│  │  └─ wikisource.py     # 搜索、批量取文、wikitext 清洗
 │  └─ ui/
 │     ├─ console.py        # 颜色 / 中文宽度 / 卡片
 │     ├─ keys.py           # 跨平台单键读取
-│     ├─ menu.py           # 主菜单
-│     ├─ flow.py           # 收集向导
+│     ├─ menu.py           # 主菜单 / 语料库 / CTEXT / 设置
+│     ├─ flow.py           # 收集向导（消歧 → 正史 → 旁及）
 │     └─ diagnostics.py    # 自检
 ├─ scripts/
-│  └─ ctext_login.py       # CTEXT 登录（密码不落盘）
+│  ├─ ctext_login.py       # CTEXT 登录（密码不落盘）
+│  ├─ locate.py            # 只定位，不落盘
+│  └─ fetch_page.py        # 按标题取维基文库页面（调试）
+├─ corpus/                 # 本地语料缓存（git 忽略）
 ├─ data/                   # 本地缓存（git 忽略）
 └─ out/                    # 收集结果（git 忽略）
 ```
 
+## 输出结构
+
+```
+out/人物/
+├─ entity.json           # CBDB 档案 + Wikidata 补字
+├─ manifest.json         # 全部条目与出处
+└─ 01_正史/
+   ├─ 本传/              # 二十四史中的本人传记（本纪也算）
+   └─ 旁及/              # 二十四史其他卷提到本人的段落（按书合并）
+```
+
+- `01_正史/本传`：曹操 → `三國志-卷01-曹操.txt`，苏轼 → `宋史-卷338-蘇軾.txt`
+- `01_正史/旁及`：曹操 → `三國志-曹操.txt`、`後漢書-曹操.txt`
+- 野史（`02_野史`）与作品（`03_作品`）分别在 M5、M4 实现
+
 ## 进度
 
 - [x] M1 单键菜单 + CBDB 同名消歧 + 实体确认
+- [x] 统一网络层（失败暂停，提示开 VPN）
 - [x] CTEXT 登录与客户端
 - [x] 菜单化自检
-- [ ] M2 语料同步 + FTS5 全文索引
-- [ ] M3 正史定位
+- [x] M2a 维基文库按需取文与缓存
+- [x] M3 正史定位（本传自动定位、切传、落盘）
+- [x] M3b 旁及提取（别名扩展 + 整卷扫描，按书合并）
+- [x] Wikidata 补字（CBDB 缺字时自动补）
+- [ ] M2b 殆知阁同步 + FTS5 全文索引
 - [ ] M4 作品定位
 - [ ] M5 野史检索
 - [ ] M6 导出与参数模式

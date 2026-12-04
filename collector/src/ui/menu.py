@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from src import net
+from src import corpus, net
 from src.config import CBDB_BASE, CBDB_INTERVAL, OUT_DIR
 from src.db import Store
 from src.export import list_collected
-from src.sources import ctext
+from src.sources import ctext, wikisource
 from src.ui import console as ui
 from src.ui.diagnostics import run_diagnostics
 from src.ui.flow import collect_flow
@@ -14,6 +14,7 @@ from src.ui.keys import getkey_lower
 
 
 def main_menu(store: Store) -> None:
+    net.set_interactive(True)
     while True:
         ui.clear()
         collected = list_collected()
@@ -29,7 +30,7 @@ def main_menu(store: Store) -> None:
             [
                 ("1", "收集人物资料", "输入姓名，检索并确认实体"),
                 ("2", "查看已有资料", f"已收集 {len(collected)} 人" if collected else "暂无"),
-                ("3", "管理语料库", "M2 实现"),
+                ("3", "语料库维护", "后台功能，日常无需进入"),
                 ("4", "CTEXT 账号", "登录状态与文本检查"),
                 ("5", "设置", "M6 实现"),
                 ("6", "自检", "环境、CBDB、CTEXT 全部检查一遍"),
@@ -49,11 +50,7 @@ def main_menu(store: Store) -> None:
             elif key == "2":
                 _show_collected(collected)
             elif key == "3":
-                ui.clear()
-                ui.header("管理语料库")
-                print()
-                ui.warn("语料同步与索引将在 M2 实现。")
-                ui.pause()
+                _show_corpus()
             elif key == "4":
                 _show_ctext()
             elif key == "5":
@@ -80,6 +77,55 @@ def _render_menu(items: list[tuple[str, str, str]]) -> None:
         text = ui.c(title, "bold") if key != "Q" else title
         suffix = f"　{ui.c(hint, 'gray')}" if hint else ""
         print(f"  {marker} {text}{suffix}")
+
+
+def _show_corpus() -> None:
+    while True:
+        ui.clear()
+        st = corpus.stats()
+        ui.header("语料库维护", "后台功能，日常收集无需进入")
+        print()
+        ui.box(
+            [
+                f"维基文库缓存：{st['count']} 篇 / {st['chars']} 字",
+                "殆知阁：未同步（M3）",
+                "全文索引：未建立（M3）",
+                f"目录：{st['dir']}",
+            ],
+            title="状态",
+        )
+        print()
+        ui.info("语料库由收集流程自动读写，普通用户无需手动操作。")
+        print()
+        ui.footer("[S] 同步语料（M3）　[I] 重建索引（M3）　[Enter] 返回")
+        print(" › ", end="", flush=True)
+        key = getkey_lower()
+        print()
+
+        if key in ("\n", "q"):
+            return
+        if key in ("s", "i"):
+            ui.warn("该功能将在 M3 实现。")
+            ui.pause()
+
+
+def _list_cached() -> None:
+    rows = corpus.list_cached()
+    ui.clear()
+    ui.header("缓存列表", f"共 {len(rows)} 篇")
+    print()
+    if not rows:
+        ui.info("暂无缓存")
+    else:
+        for row in rows[:20]:
+            title = ui.pad(str(row.get("title", "")), 26)
+            chars = str(row.get("chars", 0))
+            saved = str(row.get("saved_at", ""))[:10]
+            print(f"  {title}{chars:>8} 字  {ui.c(saved, 'gray')}")
+        if len(rows) > 20:
+            print()
+            ui.info(f"仅显示最近 20 篇，共 {len(rows)} 篇")
+    ui.pause()
 
 
 def _show_collected(collected: list[str]) -> None:

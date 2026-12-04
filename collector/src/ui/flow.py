@@ -7,11 +7,18 @@ from __future__ import annotations
 
 import re
 
+from src import corpus, extract, locate, net
 from src.config import CANDIDATES_PER_PAGE
 from src.db import Store
 from src.entity import Entity
-from src.export import save_entity
-from src.sources import cbdb
+from src.export import (
+    add_entries,
+    person_dir,
+    save_entity,
+    save_mentions,
+    save_official,
+)
+from src.sources import cbdb, wikidata, wikisource
 from src.ui import console as ui
 from src.ui.keys import getkey_lower
 
@@ -43,7 +50,7 @@ def collect_flow(store: Store) -> None:
         ui.pause()
         return
 
-    entity = _choose_candidate(candidates, store)
+    entity = _choose_candidate(candidates, store, name)
     if entity is None:
         return
 
@@ -53,7 +60,9 @@ def collect_flow(store: Store) -> None:
 # ------------------------------------------------------------------ 候选列表
 
 
-def _choose_candidate(candidates: list[tuple[str, int]], store: Store) -> Entity | None:
+def _choose_candidate(
+    candidates: list[tuple[str, int]], store: Store, query_name: str
+) -> Entity | None:
     ui.clear()
     ui.header("同名候选", "正在读取每位候选的档案")
     print()
@@ -65,8 +74,15 @@ def _choose_candidate(candidates: list[tuple[str, int]], store: Store) -> Entity
         ui.pause()
         return None
 
-    # 信息越完整、年代越早的排前面，让重要人物浮到第一页
-    entities.sort(key=lambda e: (-e.sort_score(), e.year_number(), e.person_id))
+    # 姓名精确匹配优先，其次按信息完整度
+    entities.sort(
+        key=lambda e: (
+            _name_rank(e.name, query_name),
+            -e.sort_score(),
+            e.year_number(),
+            e.person_id,
+        )
+    )
 
     total_pages = (len(entities) + CANDIDATES_PER_PAGE - 1) // CANDIDATES_PER_PAGE
     page = 0
@@ -159,6 +175,17 @@ def _display_name(name: str) -> str:
     return name
 
 
+def _name_rank(name: str, query: str) -> int:
+    """0=完全一致，1=互相包含，2=不相关（用于候选排序）。"""
+    if not query:
+        return 2
+    if name == query:
+        return 0
+    if query in name or name in query:
+        return 1
+    return 2
+
+
 def _column_widths(tw: int) -> list[int]:
     """按终端宽度分配六列宽度，保证不换行。"""
     prefix, gaps = 4, 5
@@ -200,7 +227,7 @@ def _confirm_entity(entity: Entity) -> None:
         )
 
         print()
-        ui.info("M1 到此为止：下一步将收集正史、作品与野史。")
+        ui.info("保存后将自动定位正史列传并取文；作品与野史在后续阶段实现。")
         print()
         ui.footer("Enter 保存并返回　E 追加别名　Q 放弃")
 
@@ -217,6 +244,7 @@ def _confirm_entity(entity: Entity) -> None:
         path = save_entity(entity)
         print()
         ui.ok(f"已保存实体档案：{path}")
+        _collect_official(entity)
         ui.pause()
         return
 
@@ -233,3 +261,175 @@ def _edit_aliases(entity: Entity) -> None:
         if token and token not in entity.alias_names:
             entity.aliases.append(("其他", token))
     ui.ok(f"别名已更新：{'、'.join(entity.alias_names)}")
+
+
+# ------------------------------------------------------------------ 正史收集
+
+
+def _collect_official(entity: Entity) -> None:
+    """按实体定位正史列传，取文、切传、落盘。"""
+    print()
+
+    if not locate.zi_of(entity):
+        ui.info("CBDB 无「字」记录，正在从 Wikidata 补充 …")
+        try:
+            person = wikidata.find_person(entity.name, entity.birth, entity.death)
+        except Exception as e:
+            person = None
+            ui.info(f"Wikidata 查询失败：{e}")
+
+        if person and person["courtesy_names"]:
+            for zi in person["courtesy_names"]:
+                if zi and zi not in entity.alias_names:
+                    entity.aliases.append(("字", zi))
+            save_entity(entity)
+            ui.ok(f"补充字：{'、'.join(person['courtesy_names'])}　（{person['qid']}）")
+        else:
+            ui.info("Wikidata 未找到可用的「字」")
+
+    ui.info("正在定位正史列传 …")
+    try:
+        results = locate.locate(entity)
+    except net.Cancelled:
+        raise
+    except Exception as e:
+        ui.error(f"定位失败：{e}")
+        return
+
+    biographies = [r for r in results if r.get("role") == "biography"]
+    mentions = [r for r in results if r.get("role") == "mention"]
+
+    # 对本传所在的书做整卷扫描，补齐其他卷里的旁及
+    if biographies:
+        for book in sorted({b["book"] for b in biographies}):
+            ui.info(f"整卷扫描《{book}》…")
+            try:
+                deep = locate.deep_scan(entity, book)
+            except net.Cancelled:
+                raise
+            except Exception as e:
+                ui.info(f"《{book}》扫描失败：{e}")
+                continue
+            known = {m["title"] for m in mentions} | {
+                b["title"] for b in biographies
+            }
+            added = 0
+            for item in deep:
+                if item["title"] in known:
+                    continue
+                if item["role"] == "mention":
+                    mentions.append(item)
+                    known.add(item["title"])
+                    added += 1
+            if added:
+                ui.ok(f"《{book}》新增 {added} 处旁及")
+
+    entries: list[dict] = []
+    if not biographies:
+        ui.warn("未在正史中找到本传。")
+
+    for item in biographies:
+        title = item["title"]
+        text = corpus.load_page(title)
+        if text is None:
+            ui.info(f"获取 {title} …")
+            try:
+                _, text = wikisource.page_text(title)
+            except net.Cancelled:
+                raise
+            except Exception as e:
+                ui.error(f"{title} 获取失败：{e}")
+                continue
+            corpus.save_page(title, text)
+
+        biography = extract.extract_biography(text, entity)
+        if not biography.strip():
+            ui.warn(f"{title} 未能切出列传")
+            continue
+
+        path = save_official(entity, title, biography)
+        try:
+            rel = str(path.relative_to(person_dir(entity.name)))
+        except ValueError:
+            rel = str(path)
+
+        book, _, chapter = title.partition("/")
+        entries.append(
+            {
+                "id": f"official:{title}",
+                "type": "official",
+                "source": "wikisource",
+                "book": book,
+                "chapter": chapter,
+                "title": title,
+                "path": rel,
+                "chars": len(biography),
+                "role": "biography",
+            }
+        )
+        ui.ok(f"{title} → {len(biography)} 字　{path.name}")
+
+    if mentions:
+        entries.extend(_collect_mentions(entity, mentions))
+
+    if entries:
+        add_entries(entity, entries)
+        ui.ok(f"已写入 manifest（{len(entries)} 条）")
+        ui.info(f"输出目录：{person_dir(entity.name)}")
+
+
+def _collect_mentions(entity: Entity, mentions: list[dict]) -> list[dict]:
+    """把旁及记载按书合并另存，最多处理 40 卷。"""
+    epithets = locate.epithets_of(entity)
+    grouped: dict[str, list[dict]] = {}
+
+    for item in mentions[:40]:
+        title = item["title"]
+        book, _, chapter = title.partition("/")
+        text = corpus.load_page(title)
+        if text is None:
+            ui.info(f"获取 {title} …")
+            try:
+                _, text = wikisource.page_text(title)
+            except net.Cancelled:
+                raise
+            except Exception as e:
+                ui.error(f"{title} 获取失败：{e}")
+                continue
+            corpus.save_page(title, text)
+
+        snippets = extract.extract_mentions(text, entity, names=epithets)
+        if not snippets:
+            continue
+
+        grouped.setdefault(book or "未知", []).append(
+            {"chapter": chapter or "全", "snippets": snippets}
+        )
+
+    entries: list[dict] = []
+    for book, items in grouped.items():
+        path = save_mentions(entity, book, items)
+        try:
+            rel = str(path.relative_to(person_dir(entity.name)))
+        except ValueError:
+            rel = str(path)
+
+        total_chars = sum(sum(len(s) for s in it["snippets"]) for it in items)
+        total_snippets = sum(len(it["snippets"]) for it in items)
+
+        entries.append(
+            {
+                "id": f"mention:{book}",
+                "type": "official",
+                "source": "wikisource",
+                "book": book,
+                "path": rel,
+                "chapters": [it["chapter"] for it in items],
+                "chars": total_chars,
+                "role": "mention",
+                "snippets": total_snippets,
+            }
+        )
+        ui.ok(f"{book} → {len(items)} 卷 / {total_snippets} 处旁及")
+
+    return entries
