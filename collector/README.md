@@ -18,13 +18,15 @@ python cli.py
 |---|---|---|
 | `1` | 收集人物资料 | — |
 | `2` | 查看已有资料 | — |
-| `3` | 语料库维护（后台） | `python scripts/fetch_page.py` |
+| `3` | 语料库维护（同步 / 重建索引 / 测试检索） | `python scripts/fetch_page.py` |
 | `4` | CTEXT 账号 | `python scripts/ctext_login.py --check` |
 | `5` | 设置（M6） | — |
 | `6` | 自检 | `python cli.py --selftest` |
 | `Q` | 退出 | — |
 
 调试脚本：`python scripts/locate.py 苏轼`（只定位不收集）
+
+> `S` 一次完成：同步殆知阁 → 增量索引 → 检索测试。
 
 ## 自检做什么
 
@@ -49,10 +51,12 @@ collector/
 │  ├─ entity.py            # 人物实体模型
 │  ├─ extract.py           # 本传切分、旁及提取
 │  ├─ locate.py            # 正史定位（本传 / 旁及 / 整卷扫描）
+│  ├─ index.py             # FTS5 全文索引（逐字 + 繁简归一）
 │  ├─ export.py            # 落盘与 manifest
 │  ├─ sources/
 │  │  ├─ cbdb.py           # CBDB 候选与详情
 │  │  ├─ ctext.py          # CTEXT 登录、书目、取正文
+│  │  ├─ daizhige.py       # 殆知阁 sparse checkout 同步
 │  │  ├─ wikidata.py       # 补「字」（P1782）等
 │  │  └─ wikisource.py     # 搜索、批量取文、wikitext 清洗
 │  └─ ui/
@@ -95,7 +99,7 @@ out/人物/
 - [x] M3 正史定位（本传自动定位、切传、落盘）
 - [x] M3b 旁及提取（别名扩展 + 整卷扫描，按书合并）
 - [x] Wikidata 补字（CBDB 缺字时自动补）
-- [ ] M2b 殆知阁同步 + FTS5 全文索引
+- [x] M2b 殆知阁同步 + FTS5 全文索引（1,768 文件 / 1.49 亿字）
 - [ ] M4 作品定位
 - [ ] M5 野史检索
 - [ ] M6 导出与参数模式

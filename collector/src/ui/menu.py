@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from src import corpus, net
+from src import corpus, index, net
 from src.config import CBDB_BASE, CBDB_INTERVAL, OUT_DIR
 from src.db import Store
 from src.export import list_collected
-from src.sources import ctext, wikisource
+from src.sources import ctext, daizhige, wikisource
 from src.ui import console as ui
 from src.ui.diagnostics import run_diagnostics
 from src.ui.flow import collect_flow
@@ -83,30 +83,100 @@ def _show_corpus() -> None:
     while True:
         ui.clear()
         st = corpus.stats()
+        dz = daizhige.stats()
+        idx = index.stats()
         ui.header("语料库维护", "后台功能，日常收集无需进入")
         print()
         ui.box(
             [
+                f"殆知阁：{'已同步' if dz['synced'] else '未同步'}"
+                f"　{dz['files']} 文件 / {dz['mb']} MB",
                 f"维基文库缓存：{st['count']} 篇 / {st['chars']} 字",
-                "殆知阁：未同步（M3）",
-                "全文索引：未建立（M3）",
-                f"目录：{st['dir']}",
+                f"全文索引：{'已建立' if idx['exists'] else '未建立'}"
+                f"　{idx['docs']} 文档 / {idx['chars']} 字",
+                f"上次索引：{idx['last_index_at'] or '—'}",
             ],
             title="状态",
         )
         print()
         ui.info("语料库由收集流程自动读写，普通用户无需手动操作。")
         print()
-        ui.footer("[S] 同步语料（M3）　[I] 重建索引（M3）　[Enter] 返回")
+        ui.footer("[S] 同步并更新索引　[Enter] 返回")
         print(" › ", end="", flush=True)
         key = getkey_lower()
         print()
 
         if key in ("\n", "q"):
             return
-        if key in ("s", "i"):
-            ui.warn("该功能将在 M3 实现。")
-            ui.pause()
+        if key == "s":
+            _sync_daizhige()
+
+
+def _sync_daizhige() -> None:
+    ui.info("正在同步殆知阁，首次约 400MB，可能需要几分钟 …")
+    print()
+    try:
+        daizhige.sync(
+            on_line=lambda line: print("  " + ui.truncate(line, ui.term_width() - 4))
+        )
+    except Exception as e:
+        print()
+        ui.error(f"同步失败：{e}")
+        ui.pause()
+        return
+
+    print()
+    ui.ok("同步完成")
+
+    _update_index(incremental=True)
+    _quick_search_test()
+    ui.pause()
+
+
+def _update_index(incremental: bool) -> None:
+    ui.info("正在" + ("更新" if incremental else "重建") + "索引 …")
+    print()
+
+    def progress(n: int) -> None:
+        print(f"\r  已处理 {n} 个文档", end="", flush=True)
+
+    try:
+        result = index.build(incremental=incremental, on_progress=progress)
+    except Exception as e:
+        print()
+        ui.error(f"索引失败：{e}")
+        return
+
+    print()
+    ui.ok(
+        f"索引：新增 {result['added']}　更新 {result['updated']}　"
+        f"删除 {result['removed']}　跳过 {result['skipped']}"
+    )
+    ui.info(f"当前共 {result['docs']} 文档 / {result['chars']} 字")
+
+
+def _quick_search_test() -> None:
+    people = list_collected()
+    keyword = people[0] if people else "史记"
+
+    print()
+    hits = index.search(keyword, limit=3)
+    if not hits:
+        ui.warn(f"检索测试：「{keyword}」未命中，索引可能未生效")
+        return
+
+    ui.ok(f"检索测试：「{keyword}」命中 {len(hits)} 条")
+    for item in hits[:3]:
+        label = item["book"]
+        if item["chapter"]:
+            label += f" / {item['chapter']}"
+        print(
+            "   "
+            + ui.truncate(
+                f"{label}：{item['snippet'].replace(chr(10), ' ')}",
+                ui.term_width() - 5,
+            )
+        )
 
 
 def _list_cached() -> None:
