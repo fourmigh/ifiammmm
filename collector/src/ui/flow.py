@@ -13,12 +13,14 @@ from src.db import Store
 from src.entity import Entity
 from src.export import (
     add_entries,
+    load_entity,
     person_dir,
     save_entity,
     save_mentions,
     save_official,
+    save_work,
 )
-from src.sources import cbdb, wikidata, wikisource
+from src.sources import cbdb, wikidata, wikisource, works
 from src.ui import console as ui
 from src.ui.keys import getkey_lower
 
@@ -137,10 +139,24 @@ def _load_all(candidates: list[tuple[str, int]], store: Store) -> list[Entity]:
     for i, (_, pid) in enumerate(candidates, 1):
         ui.progress(i, total, "正在读取候选详情")
         try:
-            out.append(cbdb.load_entity(pid, store))
+            ent = cbdb.load_entity(pid, store)
         except cbdb.CbdbError:
             continue
+        saved = load_entity(ent.name)
+        if saved and saved.person_id == ent.person_id:
+            ent = _merge_saved_aliases(ent, saved)
+        out.append(ent)
     return out
+
+
+def _merge_saved_aliases(current: Entity, saved: Entity) -> Entity:
+    """把本地档案里补充的别名合并回来，避免重复查询 Wikidata。"""
+    known = set(current.aliases)
+    for pair in saved.aliases:
+        if pair[1] and pair not in known:
+            current.aliases.append(pair)
+            known.add(pair)
+    return current
 
 
 def _render_candidates(entities: list[Entity]) -> None:
@@ -227,7 +243,7 @@ def _confirm_entity(entity: Entity) -> None:
         )
 
         print()
-        ui.info("保存后将自动定位正史列传并取文；作品与野史在后续阶段实现。")
+        ui.info("保存后将自动收集正史列传与本人作品；野史在 M5 实现。")
         print()
         ui.footer("Enter 保存并返回　E 追加别名　Q 放弃")
 
@@ -245,6 +261,7 @@ def _confirm_entity(entity: Entity) -> None:
         print()
         ui.ok(f"已保存实体档案：{path}")
         _collect_official(entity)
+        _collect_works(entity)
         ui.pause()
         return
 
@@ -253,17 +270,74 @@ def _edit_aliases(entity: Entity) -> None:
     print()
     current = "、".join(entity.alias_names) or "（无）"
     ui.info(f"当前别名：{current}")
+    ui.info("格式示例：字:孟德；不带类型时记为「其他」")
     raw = ui.ask("追加别名（顿号或逗号分隔，回车跳过）")
     if not raw:
         return
     for token in raw.replace("，", "、").replace(",", "、").split("、"):
         token = token.strip()
-        if token and token not in entity.alias_names:
-            entity.aliases.append(("其他", token))
+        if not token:
+            continue
+        typ, value = "其他", token
+        for sep in ("：", ":"):
+            if sep in token:
+                head, tail = token.split(sep, 1)
+                typ, value = head.strip() or "其他", tail.strip()
+                break
+        if value and value not in entity.alias_names:
+            entity.aliases.append((typ, value))
     ui.ok(f"别名已更新：{'、'.join(entity.alias_names)}")
 
 
 # ------------------------------------------------------------------ 正史收集
+
+
+def _collect_works(entity: Entity) -> None:
+    """在四库别集中查找本人文集并复制到 03_作品/。"""
+    print()
+    ui.info("正在查找作品 …")
+    try:
+        found = works.find_works(entity)
+    except Exception as e:
+        ui.error(f"作品查找失败：{e}")
+        return
+
+    if not found:
+        ui.info("未在四库别集中找到对应文集")
+        return
+
+    entries: list[dict] = []
+    for item in found[:8]:
+        try:
+            path = save_work(
+                entity, item["path"], item["title"], part=item.get("part")
+            )
+            chars = len(path.read_text(encoding="utf-8", errors="ignore"))
+        except OSError as e:
+            ui.error(f"{item['title']} 复制失败：{e}")
+            continue
+
+        try:
+            rel = str(path.relative_to(person_dir(entity.name)))
+        except ValueError:
+            rel = str(path)
+
+        entries.append(
+            {
+                "id": f"work:{item['title']}",
+                "type": "work",
+                "source": "daizhige",
+                "book": item["title"],
+                "path": rel,
+                "chars": chars,
+                "role": "work",
+            }
+        )
+        ui.ok(f"{item['title']} → {chars} 字")
+
+    if entries:
+        add_entries(entity, entries)
+        ui.ok(f"作品已写入 manifest（{len(entries)} 部）")
 
 
 def _collect_official(entity: Entity) -> None:

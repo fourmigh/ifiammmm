@@ -10,10 +10,10 @@ from __future__ import annotations
 import getpass
 import platform
 
-from src import net
+from src import index, net
 from src.config import CBDB_BASE, CBDB_INTERVAL, DATA_DIR, DB_PATH, OUT_DIR
 from src.db import Store
-from src.sources import cbdb, ctext
+from src.sources import cbdb, ctext, daizhige
 from src.ui import console as ui
 from src.ui.keys import getkey_lower
 
@@ -114,12 +114,21 @@ def run_diagnostics(store: Store, interactive: bool = True) -> int:
         if net.probe(url):
             t.pass_(f"{name} 可连接")
         else:
-            t.skip_(f"{name} 无法连接（请开 Outline 的「系统代理」）")
+            t.skip_(f"{name} 无法连接（请确认 VPN 已连接）")
 
     # ---------------------------------------------------------- 5 离线语料
     print()
     print(" " + ui.c("[5/5] 离线语料", "bold"))
-    t.skip_("语料同步与全文索引将在 M2 实现")
+    dz = daizhige.stats()
+    idx = index.stats()
+    if dz["synced"]:
+        t.pass_(f"殆知阁：{dz['files']} 文件 / {dz['mb']} MB")
+    else:
+        t.skip_("殆知阁：未同步（可在「语料库维护」里同步）")
+    if idx["exists"]:
+        t.pass_(f"全文索引：{idx['docs']} 文档 / {idx['chars']} 字")
+    else:
+        t.skip_("全文索引：未建立")
 
     # ---------------------------------------------------------- 汇总
     print()

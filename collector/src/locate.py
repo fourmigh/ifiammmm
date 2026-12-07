@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from src import net
 from src.entity import Entity
 from src.extract import valid_occurrence
 from src.sources import wikisource
@@ -127,12 +128,19 @@ def find_candidates(entity: Entity, *, limit: int = 5) -> list[dict]:
 
     seen: set[str] = set()
     results: list[dict] = []
+    failures: list[Exception] = []
+    attempts = 0
 
     for book in books:
         for query in _queries(book, name, zi):
+            attempts += 1
             try:
                 hits = wikisource.search(query, limit=limit)
-            except Exception:
+            except (net.Cancelled, net.Skipped):
+                raise
+            except Exception as e:
+                # 不要把网络故障伪装成「史书里没有这个人」
+                failures.append(e)
                 continue
             strong = ("字" in query) or ("諱" in query)
             added = False
@@ -151,6 +159,9 @@ def find_candidates(entity: Entity, *, limit: int = 5) -> list[dict]:
                 )
                 added = True
             # 不再早停：同书其他卷可能也有旁及
+
+    if not results and failures and len(failures) >= attempts:
+        raise LocateError(f"检索失败：{failures[-1]}")
 
     results.sort(key=lambda r: (not r["strong"], r["title"]))
     return results
@@ -272,6 +283,8 @@ def locate(entity: Entity) -> list[dict]:
     for item in candidates:
         try:
             _, text = wikisource.page_text(item["title"])
+        except (net.Cancelled, net.Skipped):
+            raise
         except Exception:
             continue
         role = classify(entity, text)

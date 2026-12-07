@@ -133,6 +133,40 @@ class Entity:
 
     # ---------- 解析 ----------
     @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Entity":
+        """从本地 entity.json 重建实体（用于合并已保存的补充信息）。"""
+        aliases: list[tuple[str, str]] = []
+        for item in data.get("aliases") or []:
+            if isinstance(item, (list, tuple)) and len(item) == 2:
+                aliases.append((_s(item[0]), _s(item[1])))
+
+        def _strings(key: str) -> list[str]:
+            value = data.get(key) or []
+            if not isinstance(value, list):
+                return []
+            return [_s(item) for item in value if _s(item)]
+
+        return cls(
+            person_id=_to_int(data.get("person_id")),
+            name=_s(data.get("name")) or "（无名）",
+            english_name=_s(data.get("english_name")),
+            dynasty=_s(data.get("dynasty")),
+            dynasty_birth=_s(data.get("dynasty_birth")),
+            birth=_s(data.get("birth")),
+            death=_s(data.get("death")),
+            index_year=_s(data.get("index_year")),
+            years_lived=_s(data.get("years_lived")),
+            address=_s(data.get("address")),
+            aliases=aliases,
+            postings=_strings("postings"),
+            statuses=_strings("statuses"),
+            entries=_strings("entries"),
+            texts=_strings("texts"),
+            notes=_s(data.get("notes")),
+            sources=_strings("sources"),
+        )
+
+    @classmethod
     def from_cbdb(cls, payload: dict[str, Any]) -> "Entity":
         person = _get(payload, "Package", "PersonAuthority", "PersonInfo", "Person")
         basic = _obj(_get(person, "BasicInfo"))

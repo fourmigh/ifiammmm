@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import time
 from pathlib import Path
 
@@ -23,6 +24,20 @@ def save_entity(ent: Entity) -> Path:
         encoding="utf-8",
     )
     return path
+
+
+def load_entity(name: str) -> Entity | None:
+    """读取已保存的实体档案；不存在或损坏时返回 None。"""
+    path = person_dir(name) / "entity.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return Entity.from_dict(data)
 
 
 def save_official(ent: Entity, title: str, text: str) -> Path:
@@ -57,6 +72,30 @@ def save_mentions(ent: Entity, book: str, items: list[dict]) -> Path:
     path = folder / filename
     path.write_text("\n".join(blocks).rstrip() + "\n", encoding="utf-8")
     return path
+
+
+def save_work(
+    ent: Entity, source: Path, title: str, *, part: str | None = None
+) -> Path:
+    """把作品复制（或从总集中切出）到 03_作品/，如 03_作品/东坡全集.txt。"""
+    folder = person_dir(ent.name) / "03_作品"
+    folder.mkdir(parents=True, exist_ok=True)
+
+    safe = title.replace("/", "_").replace("\\", "_").strip() or source.stem
+    target = folder / f"{safe}.txt"
+    if target.exists():
+        return target
+
+    if part:
+        from src.sources.works import extract_collection
+
+        text = extract_collection(source, part)
+        if text:
+            target.write_text(text, encoding="utf-8")
+            return target
+
+    shutil.copy2(source, target)
+    return target
 
 
 def manifest_path(ent: Entity) -> Path:
