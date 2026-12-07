@@ -281,6 +281,37 @@ def search_docs(keyword: str, limit: int = 300) -> list[dict]:
     return docs
 
 
+def consistency() -> dict:
+    """对比索引记录与本地语料文件，返回缺失/多余数量。"""
+    try:
+        conn = connect()
+        try:
+            indexed = {row[0] for row in conn.execute("SELECT path FROM corpus_doc")}
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return {"indexed": 0, "actual": 0, "missing": 0, "extra": 0, "ok": True}
+
+    actual: set[str] = set()
+    for base in (CORPUS_DIR / "daizhige", CORPUS_DIR / "wikisource"):
+        if not base.exists():
+            continue
+        for path in base.rglob("*.txt"):
+            if path.name.startswith("_"):
+                continue
+            actual.add(str(path))
+
+    missing = indexed - actual
+    extra = actual - indexed
+    return {
+        "indexed": len(indexed),
+        "actual": len(actual),
+        "missing": len(missing),
+        "extra": len(extra),
+        "ok": not missing and not extra,
+    }
+
+
 def stats() -> dict:
     try:
         conn = connect()

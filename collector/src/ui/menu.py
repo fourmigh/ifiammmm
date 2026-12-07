@@ -30,7 +30,7 @@ def main_menu(store: Store) -> None:
             [
                 ("1", "收集人物资料", "输入姓名，检索并确认实体"),
                 ("2", "查看已有资料", f"已收集 {len(collected)} 人" if collected else "暂无"),
-                ("3", "语料库维护", "后台功能，日常无需进入"),
+                ("3", "语料库状态", "查看同步与索引情况"),
                 ("4", "CTEXT 账号", "登录状态与文本检查"),
                 ("5", "设置", "M6 实现"),
                 ("6", "自检", "环境、CBDB、CTEXT 全部检查一遍"),
@@ -80,103 +80,43 @@ def _render_menu(items: list[tuple[str, str, str]]) -> None:
 
 
 def _show_corpus() -> None:
-    while True:
-        ui.clear()
-        st = corpus.stats()
-        dz = daizhige.stats()
-        idx = index.stats()
-        ui.header("语料库维护", "后台功能，日常收集无需进入")
-        print()
-        ui.box(
-            [
-                f"殆知阁：{'已同步' if dz['synced'] else '未同步'}"
-                f"　{dz['files']} 文件 / {dz['mb']} MB",
-                f"维基文库缓存：{st['count']} 篇 / {st['chars']} 字",
-                f"全文索引：{'已建立' if idx['exists'] else '未建立'}"
-                f"　{idx['docs']} 文档 / {idx['chars']} 字",
-                f"上次索引：{idx['last_index_at'] or '—'}",
-            ],
-            title="状态",
-        )
-        print()
-        ui.info("语料库由收集流程自动读写，普通用户无需手动操作。")
-        print()
-        ui.footer("[S] 同步并更新索引　[Enter] 返回")
-        print(" › ", end="", flush=True)
-        key = getkey_lower()
-        print()
+    ui.clear()
+    st = corpus.stats()
+    dz = daizhige.stats()
+    idx = index.stats()
+    cons = index.consistency()
 
-        if key in ("\n", "q"):
-            return
-        if key == "s":
-            _sync_daizhige()
-
-
-def _sync_daizhige() -> None:
-    ui.info("正在同步殆知阁，首次约 400MB，可能需要几分钟 …")
-    print()
-    try:
-        daizhige.sync(
-            on_line=lambda line: print("  " + ui.truncate(line, ui.term_width() - 4))
-        )
-    except Exception as e:
-        print()
-        ui.error(f"同步失败：{e}")
-        ui.pause()
-        return
-
-    print()
-    ui.ok("同步完成")
-
-    _update_index(incremental=True)
-    _quick_search_test()
-    ui.pause()
-
-
-def _update_index(incremental: bool) -> None:
-    ui.info("正在" + ("更新" if incremental else "重建") + "索引 …")
+    ui.header("语料库状态", "由收集流程自动维护")
     print()
 
-    def progress(n: int) -> None:
-        print(f"\r  已处理 {n} 个文档", end="", flush=True)
+    if cons["ok"]:
+        consistency_line = f"一致性：✓ 索引与语料一致（{cons['indexed']} 条）"
+    else:
+        parts: list[str] = []
+        if cons["missing"]:
+            parts.append(f"索引多 {cons['missing']} 条（文件缺失）")
+        if cons["extra"]:
+            parts.append(f"语料多 {cons['extra']} 条（未索引）")
+        consistency_line = "一致性：⚠ " + "，".join(parts)
 
-    try:
-        result = index.build(incremental=incremental, on_progress=progress)
-    except Exception as e:
-        print()
-        ui.error(f"索引失败：{e}")
-        return
-
-    print()
-    ui.ok(
-        f"索引：新增 {result['added']}　更新 {result['updated']}　"
-        f"删除 {result['removed']}　跳过 {result['skipped']}"
+    ui.box(
+        [
+            f"殆知阁：{'已同步' if dz['synced'] else '未同步'}"
+            f"　{dz['files']} 文件 / {dz['mb']} MB",
+            f"维基文库缓存：{st['count']} 篇 / {st['chars']} 字",
+            f"全文索引：{'已建立' if idx['exists'] else '未建立'}"
+            f"　{idx['docs']} 文档 / {idx['chars']} 字",
+            f"上次索引：{idx['last_index_at'] or '—'}",
+            consistency_line,
+        ],
+        title="状态",
     )
-    ui.info(f"当前共 {result['docs']} 文档 / {result['chars']} 字")
-
-
-def _quick_search_test() -> None:
-    people = list_collected()
-    keyword = people[0] if people else "史记"
 
     print()
-    hits = index.search(keyword, limit=3)
-    if not hits:
-        ui.warn(f"检索测试：「{keyword}」未命中，索引可能未生效")
-        return
-
-    ui.ok(f"检索测试：「{keyword}」命中 {len(hits)} 条")
-    for item in hits[:3]:
-        label = item["book"]
-        if item["chapter"]:
-            label += f" / {item['chapter']}"
-        print(
-            "   "
-            + ui.truncate(
-                f"{label}：{item['snippet'].replace(chr(10), ' ')}",
-                ui.term_width() - 5,
-            )
-        )
+    if not cons["ok"]:
+        ui.warn("索引与语料不一致，下次收集时会自动修复。")
+    ui.info("进入「收集人物资料」时会自动同步语料并更新索引。")
+    ui.pause()
 
 
 def _list_cached() -> None:

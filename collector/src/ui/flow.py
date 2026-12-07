@@ -6,8 +6,9 @@ M1 范围：到实体确认为止；正史/作品/野史收集在 M3–M5。
 from __future__ import annotations
 
 import re
+import time
 
-from src import corpus, extract, locate, net
+from src import corpus, extract, index, locate, net
 from src.config import CANDIDATES_PER_PAGE
 from src.db import Store
 from src.entity import Entity
@@ -22,7 +23,7 @@ from src.export import (
     save_unofficial,
     save_work,
 )
-from src.sources import cbdb, unofficial, wikidata, wikisource, works
+from src.sources import cbdb, daizhige, unofficial, wikidata, wikisource, works
 from src.ui import console as ui
 from src.ui.keys import getkey_lower
 
@@ -32,6 +33,9 @@ def collect_flow(store: Store) -> None:
     ui.header("收集人物资料", "M1：姓名检索 → 同名消歧 → 实体确认")
     print()
 
+    _ensure_corpus()
+
+    print()
     name = ui.ask("请输入人物姓名（Q 取消）")
     if not name or name.lower() in ("q", "quit", "exit"):
         return
@@ -62,6 +66,45 @@ def collect_flow(store: Store) -> None:
 
 
 # ------------------------------------------------------------------ 候选列表
+
+
+def _ensure_corpus() -> None:
+    """收集前自动确保语料已同步、索引可用。已就绪时只做增量索引。"""
+    dz = daizhige.stats()
+    if not dz["synced"]:
+        ui.info("首次收集需要同步语料库，可能需要几分钟 …")
+        try:
+            daizhige.sync(
+                on_line=lambda line: print("  " + ui.truncate(line, ui.term_width() - 4))
+            )
+        except Exception as e:
+            ui.warn(f"语料同步失败：{e}")
+            ui.info("这次只能收集正史；野史和作品需要语料库")
+            return
+        print()
+        ui.ok(f"语料就绪：{daizhige.stats()['files']} 文件")
+
+    try:
+        idx = index.stats()
+        last = idx.get("last_index_at", "")
+        if last:
+            try:
+                ts = time.mktime(time.strptime(last, "%Y-%m-%d %H:%M:%S"))
+                if time.time() - ts < 600:  # 10 分钟内检查过，跳过
+                    return
+            except (ValueError, OverflowError):
+                pass
+
+        result = index.build(incremental=True)
+    except Exception as e:
+        ui.warn(f"索引更新失败：{e}")
+        return
+
+    if result["added"] or result["updated"] or result["removed"]:
+        ui.ok(
+            f"索引已更新：新增 {result['added']}　更新 {result['updated']}"
+            f"　删除 {result['removed']}"
+        )
 
 
 def _choose_candidate(
