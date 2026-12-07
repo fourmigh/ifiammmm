@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from src import corpus, index, net
+from src import corpus, index, net, rag
 from src.config import CBDB_BASE, CBDB_INTERVAL, OUT_DIR
 from src.db import Store
 from src.export import list_collected
@@ -32,7 +32,7 @@ def main_menu(store: Store) -> None:
                 ("2", "查看已有资料", f"已收集 {len(collected)} 人" if collected else "暂无"),
                 ("3", "语料库状态", "查看同步与索引情况"),
                 ("4", "CTEXT 账号", "登录状态与文本检查"),
-                ("5", "设置", "M6 实现"),
+                ("5", "导出 RAG", "JSONL 分块数据"),
                 ("6", "自检", "环境、CBDB、CTEXT 全部检查一遍"),
                 ("Q", "退出", ""),
             ]
@@ -54,7 +54,7 @@ def main_menu(store: Store) -> None:
             elif key == "4":
                 _show_ctext()
             elif key == "5":
-                _show_settings()
+                _show_export()
             elif key == "6":
                 ui.clear()
                 run_diagnostics(store, interactive=True)
@@ -221,6 +221,84 @@ def _show_ctext() -> None:
             ui.info("首段：" + paras[0][:80])
     except ctext.CtextError as e:
         ui.error(str(e))
+    ui.pause()
+
+
+_VARIANT_LABELS = {
+    "original": "繁体原文",
+    "simplified": "简体",
+    "both": "两份",
+}
+
+
+def _show_export() -> None:
+    people = list_collected()
+    if not people:
+        ui.clear()
+        ui.header("导出 RAG")
+        print()
+        ui.info("还没有收集任何人物。")
+        ui.pause()
+        return
+
+    ui.clear()
+    ui.header("导出 RAG", "第一步：选择格式")
+    print()
+    print("  " + ui.c("[1]", "yellow") + " 繁体原文")
+    print("  " + ui.c("[2]", "yellow") + " 简体")
+    print("  " + ui.c("[3]", "yellow") + " 两份（各生成一个文件）")
+    print()
+    ui.footer("数字键选择　Q 返回")
+    print(" › ", end="", flush=True)
+    key = getkey_lower()
+    print()
+
+    variant = {"1": "original", "2": "simplified", "3": "both"}.get(key)
+    if not variant:
+        return
+
+    ui.clear()
+    ui.header("导出 RAG", f"格式：{_VARIANT_LABELS[variant]}")
+    print()
+    print("  " + ui.c("[A]", "yellow") + " 全部导出")
+    for i, name in enumerate(people, 1):
+        print(f"  {ui.c(f'[{i}]', 'yellow')} {name}")
+    print()
+    ui.footer("数字键选单个　A 全部　Q 返回")
+    print(" › ", end="", flush=True)
+    key = getkey_lower()
+    print()
+
+    if key in ("q", "\n"):
+        return
+
+    if key == "a":
+        targets = people
+    elif key.isdigit():
+        idx = int(key) - 1
+        if not (0 <= idx < len(people)):
+            return
+        targets = [people[idx]]
+    else:
+        return
+
+    ui.clear()
+    ui.header("导出 RAG", f"格式：{_VARIANT_LABELS[variant]}")
+    print()
+    total = 0
+    for name in targets:
+        try:
+            result = rag.export_person(name, variant=variant)
+        except Exception as e:
+            ui.error(f"{name} 导出失败：{e}")
+            continue
+        if result["files"]:
+            names = "、".join(f["path"].name for f in result["files"])
+            ui.ok(f"{name} → {result['chunks']} 块　{names}")
+            total += result["chunks"]
+
+    print()
+    ui.info(f"共 {total} 块　输出目录：{rag.EXPORT_DIR}")
     ui.pause()
 
 
