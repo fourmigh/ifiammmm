@@ -297,9 +297,21 @@ def _edit_aliases(entity: Entity) -> None:
 
 
 def _collected_types(entity: Entity) -> set[str]:
-    """读取已有 manifest，返回已完成的来源类型。"""
+    """返回已完成且文件齐全的来源类型；缺文件则视为未完成，下次重收。"""
     data = load_manifest(entity)
-    return {entry.get("type") for entry in data.get("entries", [])}
+    person = person_dir(entity.name)
+
+    grouped: dict[str, list[dict]] = {}
+    for entry in data.get("entries", []):
+        grouped.setdefault(entry.get("type"), []).append(entry)
+
+    completed: set[str] = set()
+    for stage, entries in grouped.items():
+        if not entries:
+            continue
+        if all((person / str(e.get("path", ""))).exists() for e in entries):
+            completed.add(stage)
+    return completed
 
 
 def _collect_unofficial(entity: Entity, *, skip: bool = False) -> None:
