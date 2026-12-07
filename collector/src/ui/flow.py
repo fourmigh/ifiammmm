@@ -14,13 +14,15 @@ from src.entity import Entity
 from src.export import (
     add_entries,
     load_entity,
+    load_manifest,
     person_dir,
     save_entity,
     save_mentions,
     save_official,
+    save_unofficial,
     save_work,
 )
-from src.sources import cbdb, wikidata, wikisource, works
+from src.sources import cbdb, unofficial, wikidata, wikisource, works
 from src.ui import console as ui
 from src.ui.keys import getkey_lower
 
@@ -243,7 +245,7 @@ def _confirm_entity(entity: Entity) -> None:
         )
 
         print()
-        ui.info("保存后将自动收集正史列传与本人作品；野史在 M5 实现。")
+        ui.info("保存后将自动收集正史、作品与野史。")
         print()
         ui.footer("Enter 保存并返回　E 追加别名　Q 放弃")
 
@@ -260,8 +262,10 @@ def _confirm_entity(entity: Entity) -> None:
         path = save_entity(entity)
         print()
         ui.ok(f"已保存实体档案：{path}")
-        _collect_official(entity)
-        _collect_works(entity)
+        existing = _collected_types(entity)
+        _collect_official(entity, skip="official" in existing)
+        _collect_works(entity, skip="work" in existing)
+        _collect_unofficial(entity, skip="unofficial" in existing)
         ui.pause()
         return
 
@@ -292,9 +296,75 @@ def _edit_aliases(entity: Entity) -> None:
 # ------------------------------------------------------------------ 正史收集
 
 
-def _collect_works(entity: Entity) -> None:
+def _collected_types(entity: Entity) -> set[str]:
+    """读取已有 manifest，返回已完成的来源类型。"""
+    data = load_manifest(entity)
+    return {entry.get("type") for entry in data.get("entries", [])}
+
+
+def _collect_unofficial(entity: Entity, *, skip: bool = False) -> None:
+    """从野史笔记中检索本人记载，按书落盘到 02_野史/。"""
+    print()
+    if skip:
+        ui.info("野史已收集，跳过")
+        return
+
+    ui.info("正在检索野史 …")
+
+    if not index_stats_exists():
+        ui.info("全文索引未建立，跳过野史（可在「语料库维护」里同步）")
+        return
+
+    try:
+        grouped = unofficial.collect(entity)
+    except Exception as e:
+        ui.error(f"野史检索失败：{e}")
+        return
+
+    if not grouped:
+        ui.info("未在野史中找到记载")
+        return
+
+    entries: list[dict] = []
+    for book, snippets in grouped.items():
+        path = save_unofficial(entity, book, snippets)
+        try:
+            rel = str(path.relative_to(person_dir(entity.name)))
+        except ValueError:
+            rel = str(path)
+
+        entries.append(
+            {
+                "id": f"unofficial:{book}",
+                "type": "unofficial",
+                "source": "daizhige",
+                "book": book,
+                "path": rel,
+                "chars": sum(len(s) for s in snippets),
+                "role": "unofficial",
+                "snippets": len(snippets),
+            }
+        )
+        ui.ok(f"{book} → {len(snippets)} 处")
+
+    if entries:
+        add_entries(entity, entries)
+        ui.ok(f"野史已写入 manifest（{len(entries)} 部）")
+
+
+def index_stats_exists() -> bool:
+    from src import index
+
+    return bool(index.stats().get("exists"))
+
+
+def _collect_works(entity: Entity, *, skip: bool = False) -> None:
     """在四库别集中查找本人文集并复制到 03_作品/。"""
     print()
+    if skip:
+        ui.info("作品已收集，跳过")
+        return
+
     ui.info("正在查找作品 …")
     try:
         found = works.find_works(entity)
@@ -340,9 +410,12 @@ def _collect_works(entity: Entity) -> None:
         ui.ok(f"作品已写入 manifest（{len(entries)} 部）")
 
 
-def _collect_official(entity: Entity) -> None:
+def _collect_official(entity: Entity, *, skip: bool = False) -> None:
     """按实体定位正史列传，取文、切传、落盘。"""
     print()
+    if skip:
+        ui.info("正史已收集，跳过")
+        return
 
     if not locate.zi_of(entity):
         ui.info("CBDB 无「字」记录，正在从 Wikidata 补充 …")

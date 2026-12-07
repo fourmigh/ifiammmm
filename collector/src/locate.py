@@ -237,26 +237,36 @@ def classify_deep(entity: Entity, text: str, epithets: list[str]) -> str | None:
 
 
 def deep_scan(entity: Entity, book: str, *, limit: int = 200) -> list[dict]:
-    """整卷遍历：批量取书内所有卷，在本地检索姓名与代称。"""
+    """整卷遍历：优先读本地缓存，缺失的卷才联网。"""
     from src import corpus
 
     titles = [t for t in wikisource.volumes_of(book) if _is_volume(book, t)]
     if not titles:
         return []
 
-    pages = wikisource.fetch_pages(titles)
-    epithets = epithets_of(entity)
+    pages: dict[str, str] = {}
+    missing: list[str] = []
+    for title in titles:
+        text = corpus.load_page(title)
+        if text is not None:
+            pages[title] = text
+        else:
+            missing.append(title)
 
+    if missing:
+        fetched = wikisource.fetch_pages(missing)
+        for title, text in fetched.items():
+            try:
+                corpus.save_page(title, text)
+            except ValueError:
+                pass
+            pages[title] = text
+
+    epithets = epithets_of(entity)
     results: list[dict] = []
     for title, text in pages.items():
         if not text:
             continue
-        # 顺便写入本地语料库，后续切段不再重复请求
-        try:
-            corpus.save_page(title, text)
-        except ValueError:
-            pass
-
         role = classify_deep(entity, text, epithets)
         if not role:
             continue

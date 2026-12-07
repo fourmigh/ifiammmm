@@ -240,6 +240,47 @@ def search(keyword: str, limit: int = 20) -> list[dict]:
     ]
 
 
+def search_docs(keyword: str, limit: int = 300) -> list[dict]:
+    """检索命中的文档（按 path 去重），用于后续逐文档提取段落。"""
+    key = keyword.strip()
+    if not key:
+        return []
+
+    phrase = " ".join(ch for ch in normalize(key) if not ch.isspace())
+    try:
+        conn = connect()
+    except sqlite3.Error:
+        return []
+
+    try:
+        rows = conn.execute(
+            """
+            SELECT d.source, d.book, d.chapter, d.path
+            FROM corpus_fts f
+            JOIN corpus_doc d ON d.id = f.rowid
+            WHERE corpus_fts MATCH ?
+            ORDER BY rank
+            LIMIT ?
+            """,
+            (f'"{phrase}"', limit),
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+    seen: set[str] = set()
+    docs: list[dict] = []
+    for source, book, chapter, path in rows:
+        if path in seen:
+            continue
+        seen.add(path)
+        docs.append(
+            {"source": source, "book": book, "chapter": chapter, "path": path}
+        )
+    return docs
+
+
 def stats() -> dict:
     try:
         conn = connect()

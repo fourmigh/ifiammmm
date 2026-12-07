@@ -98,6 +98,19 @@ def save_work(
     return target
 
 
+def save_unofficial(ent: Entity, book: str, snippets: list[str]) -> Path:
+    """按书保存野史段落，如 02_野史/东坡乌台诗案-蘇軾.txt。"""
+    folder = person_dir(ent.name) / "02_野史"
+    folder.mkdir(parents=True, exist_ok=True)
+
+    safe = book.replace("/", "_").replace("\\", "_").strip() or "未知"
+    path = folder / f"{safe}-{ent.name}.txt"
+
+    blocks = [f"〔{i}〕\n{snippet}" for i, snippet in enumerate(snippets, 1)]
+    path.write_text("\n\n".join(blocks).rstrip() + "\n", encoding="utf-8")
+    return path
+
+
 def manifest_path(ent: Entity) -> Path:
     return person_dir(ent.name) / "manifest.json"
 
