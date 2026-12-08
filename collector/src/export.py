@@ -111,6 +111,19 @@ def save_unofficial(ent: Entity, book: str, snippets: list[str]) -> Path:
     return path
 
 
+def save_notes(ent: Entity, book: str, notes: list[str]) -> Path:
+    """保存正史注文，如 01_正史/注/三國志-曹操.txt。"""
+    folder = person_dir(ent.name) / "01_正史" / "注"
+    folder.mkdir(parents=True, exist_ok=True)
+
+    safe = book.replace("/", "_").replace("\\", "_").strip() or "未知"
+    path = folder / f"{safe}-{ent.name}.txt"
+
+    blocks = [f"〔{i}〕\n{note}" for i, note in enumerate(notes, 1)]
+    path.write_text("\n\n".join(blocks).rstrip() + "\n", encoding="utf-8")
+    return path
+
+
 def manifest_path(ent: Entity) -> Path:
     return person_dir(ent.name) / "manifest.json"
 

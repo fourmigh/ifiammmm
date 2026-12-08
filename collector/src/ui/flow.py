@@ -19,6 +19,7 @@ from src.export import (
     person_dir,
     save_entity,
     save_mentions,
+    save_notes,
     save_official,
     save_unofficial,
     save_work,
@@ -26,6 +27,17 @@ from src.export import (
 from src.sources import cbdb, daizhige, unofficial, wikidata, wikisource, works
 from src.ui import console as ui
 from src.ui.keys import getkey_lower
+
+try:
+    from zhconv import convert as _zh
+except ImportError:
+    _zh = None
+
+
+def _norm(text: str) -> str:
+    if _zh is None or not text:
+        return text
+    return _zh(text, "zh-cn")
 
 
 def collect_flow(store: Store) -> None:
@@ -63,6 +75,121 @@ def collect_flow(store: Store) -> None:
         return
 
     _confirm_entity(entity)
+
+
+def auto_collect(name: str, store: Store) -> bool:
+    """自动收集：单候选全自动，多候选手动选，然后收集 + 导出。"""
+    _ensure_corpus()
+
+    print()
+    ui.info(f"正在查询 CBDB：{name} …")
+    try:
+        candidates = cbdb.search(name, store)
+    except cbdb.CbdbError as e:
+        ui.error(str(e))
+        return False
+    except Exception as e:
+        ui.error(f"CBDB 查询失败：{e}")
+        return False
+
+    if not candidates:
+        ui.warn(f"CBDB 未收录「{name}」。")
+        return False
+
+    entities = _load_all(candidates, store)
+    if not entities:
+        ui.error("候选详情全部读取失败，请检查网络后重试。")
+        return False
+
+    entities.sort(
+        key=lambda e: (
+            _name_rank(e.name, name),
+            -e.sort_score(),
+            e.year_number(),
+            e.person_id,
+        )
+    )
+
+    exact = [e for e in entities if _norm(e.name) == _norm(name)]
+    if len(exact) == 1:
+        entity = exact[0]
+        ui.info(
+            f"自动选定：{entity.name}（{entity.effective_dynasty()}，"
+            f"{entity.birth_death()}）"
+        )
+    elif len(entities) == 1:
+        entity = entities[0]
+        ui.info(
+            f"自动选定：{entity.name}（{entity.effective_dynasty()}，"
+            f"{entity.birth_death()}）"
+        )
+    else:
+        entity = _pick_entity(entities, name)
+        if entity is None:
+            return False
+
+    path = save_entity(entity)
+    ui.ok(f"已保存实体档案：{path}")
+    existing = _collected_types(entity)
+    _collect_official(entity, skip="official" in existing)
+    _collect_works(entity, skip="work" in existing)
+    _collect_unofficial(entity, skip="unofficial" in existing)
+
+    from src import rag
+
+    try:
+        result = rag.export_person(entity.name, variant="both")
+        ui.ok(f"已导出：{result['chunks']} 块（简繁各一份）")
+    except Exception as e:
+        ui.error(f"导出失败：{e}")
+        return False
+
+    return True
+
+
+def _pick_entity(entities: list[Entity], query_name: str) -> Entity | None:
+    """多候选时显示列表，按数字选（与 _choose_candidate 的交互一致）。"""
+    total_pages = (len(entities) + CANDIDATES_PER_PAGE - 1) // CANDIDATES_PER_PAGE
+    page = 0
+
+    while True:
+        chunk = entities[
+            page * CANDIDATES_PER_PAGE : (page + 1) * CANDIDATES_PER_PAGE
+        ]
+
+        ui.clear()
+        ui.header(
+            "同名候选",
+            f"共 {len(entities)} 个候选　第 {page + 1}/{total_pages} 页",
+        )
+        print()
+        _render_candidates(chunk)
+        print()
+
+        hints = ["数字键选定", "Q 取消"]
+        if total_pages > 1:
+            if page > 0:
+                hints.insert(0, "P 上一页")
+            if page < total_pages - 1:
+                hints.insert(0, "N 下一页")
+        ui.footer("　".join(hints))
+
+        print(" 按数字键选定 › ", end="", flush=True)
+        key = getkey_lower()
+        print()
+
+        if key == "q":
+            return None
+        if key == "n" and page < total_pages - 1:
+            page += 1
+            continue
+        if key == "p" and page > 0:
+            page -= 1
+            continue
+        if key.isdigit():
+            idx = int(key) - 1
+            if 0 <= idx < len(chunk):
+                return chunk[idx]
 
 
 # ------------------------------------------------------------------ 候选列表
@@ -470,6 +597,7 @@ def _collect_official(entity: Entity, *, skip: bool = False) -> None:
     print()
     if skip:
         ui.info("正史已收集，跳过")
+        _collect_notes(entity)
         return
 
     if not locate.zi_of(entity):
@@ -578,6 +706,54 @@ def _collect_official(entity: Entity, *, skip: bool = False) -> None:
         add_entries(entity, entries)
         ui.ok(f"已写入 manifest（{len(entries)} 条）")
         ui.info(f"输出目录：{person_dir(entity.name)}")
+
+    _collect_notes(entity)
+
+
+def _collect_notes(entity: Entity) -> None:
+    """从殆知阁正史提取注文（如裴注），补到 01_正史/注/。"""
+    from src.sources import notes as notes_src
+
+    person = person_dir(entity.name)
+    notes_dir = person / "01_正史" / "注"
+    if notes_dir.exists() and any(notes_dir.glob("*.txt")):
+        ui.info("注文已收集，跳过")
+        return
+
+    try:
+        found = notes_src.collect(entity)
+    except Exception as e:
+        ui.error(f"注文收集失败：{e}")
+        return
+
+    if not found:
+        return
+
+    entries: list[dict] = []
+    for book, items in found.items():
+        path = save_notes(entity, book, items)
+        try:
+            rel = str(path.relative_to(person))
+        except ValueError:
+            rel = str(path)
+
+        entries.append(
+            {
+                "id": f"note:{book}",
+                "type": "note",
+                "source": "daizhige",
+                "book": book,
+                "path": rel,
+                "chars": sum(len(s) for s in items),
+                "role": "note",
+                "notes": len(items),
+            }
+        )
+        ui.ok(f"{book} 注文 {len(items)} 条")
+
+    if entries:
+        add_entries(entity, entries)
+        ui.ok(f"注文已写入 manifest（{len(entries)} 部）")
 
 
 def _collect_mentions(entity: Entity, mentions: list[dict]) -> list[dict]:

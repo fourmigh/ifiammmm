@@ -1,0 +1,22 @@
+{
+  "max_chars": 300,
+  "llm": {
+    "provider": "ollama",
+    "providers": {
+      "ollama": {
+        "kind": "openai_compat",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "model": "qwen2.5:3b-cpu",
+        "timeout": 300
+      },
+      "deepseek": {
+        "kind": "openai_compat",
+        "base_url": "https://api.deepseek.com/v1",
+        "api_key_env": "DEEPSEEK_API_KEY",
+        "model": "deepseek-flash",
+        "thinking": false,
+        "timeout": 120
+      }
+    }
+  }
+}

@@ -32,10 +32,18 @@ def main() -> int:
             store.close()
 
     from src.db import Store
+    from src.ui.flow import auto_collect
     from src.ui.menu import main_menu
 
     store = Store()
     try:
+        if "--auto" in sys.argv:
+            i = sys.argv.index("--auto")
+            name = sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
+            if not name:
+                print("用法：cli.py --auto 姓名")
+                return 1
+            return 0 if auto_collect(name, store) else 1
         main_menu(store)
     except KeyboardInterrupt:
         print("\n\n  已中断。")

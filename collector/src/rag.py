@@ -92,10 +92,14 @@ def _chunk_lines(text: str, max_chars: int) -> list[str]:
     return chunks
 
 
+_NOTE_SPLIT = re.compile(r"(?=〔\d+〕)")
+
+
 def chunk_text(text: str, max_chars: int = MAX_CHARS) -> list[tuple[str, str]]:
     """把正文切成 (卷标记, 文本块) 列表。
 
     旁及文件按「【卷X】」分卷，每卷单独切块，避免不同卷混在一起。
+    野史/注文按「〔N〕」分条，每条单独切块，避免多条注被合并。
     """
     if "【卷" in text:
         parts = _SECTION_SPLIT.split(text)
@@ -114,8 +118,13 @@ def chunk_text(text: str, max_chars: int = MAX_CHARS) -> list[tuple[str, str]]:
             section = match.group(1)
             part = part[match.end() :].strip()
 
-        for chunk in _chunk_lines(part, max_chars):
-            chunks.append((section, chunk))
+        items = _NOTE_SPLIT.split(part) if "〔" in part else [part]
+        for item in items:
+            item = item.strip()
+            if not item:
+                continue
+            for chunk in _chunk_lines(item, max_chars):
+                chunks.append((section, chunk))
     return chunks
 
 
