@@ -19,7 +19,7 @@ from chat.guard import check_question, check_response, retry_instruction
 from chat.llm.base import LLMResponse, Message
 from chat.persona import AVOID_UNKNOWN, build_persona
 from chat.rag_fts import keywords
-from chat.review import Review, review_answer, rewrite_instruction
+from chat.review import Review, person_names, review_answer, rewrite_instruction
 
 EXPORT_DIR = Path(__file__).resolve().parent.parent / "collector" / "exports"
 DATA_DIR = Path(__file__).resolve().parent / "data"
@@ -241,7 +241,8 @@ class PersonaChat:
                 "回答时只提炼要点，不要大段复述原文。"
                 "不要提及书名、卷次，也不要评论这些记载的真伪。"
                 "这些说法都是你听过的，可以承认、否认或反驳，但不要说「没听说过」。"
-                "标为「传闻」的内容是别人讲的，不是你亲历的；回答时用「据说」「听人讲」，不要用「我说过」「是我做的」这种肯定说法。"
+                "标为「传闻」的内容多是记你做过的事；你自己做的，就直接说「我」，不要改成「据说」。"
+                "只有细节有异说时，才说「据说」「记不真切」。"
                 "只取与问题相关的部分，忽略无关内容。"
             )
             if self.style == "vernacular":
@@ -295,6 +296,7 @@ class PersonaChat:
                 answer=original,
                 context_text=context,
                 history_text=_history_text(self.history),
+                names=person_names(self.entity),
                 temperature=self.review_temperature,
             )
             # 假设或主观问题不改写，避免把「我会……」改成「听说……」

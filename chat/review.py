@@ -16,6 +16,28 @@ REVIEW_LABELS = {"off": "关", "on": "开", "compare": "对比"}
 
 MAX_ISSUES = 3
 
+# 固定类目，避免模型自造措辞；detail 仍可保留具体说明
+REVIEW_KINDS = {
+    "impersonation": "冒认",
+    "denial": "否认亲历",
+    "out_of_character": "出戏",
+    "contradiction": "矛盾",
+    "unsourced": "无据",
+    "format": "体裁",
+    "anachronism": "现代",
+}
+
+# 校验引用时忽略标点空白，避免因全半角或断句差异误丢
+_PUNCT = re.compile(
+    r"[\s\u3000「」『』【】“”‘’\"'，。！？、；：（）()《》〈〉…—·．,.!?]"
+)
+
+MIN_QUOTE = 6
+
+
+def _normalize(text: str) -> str:
+    return _PUNCT.sub("", text or "")
+
 # warn 级别不显示模型自由文本，避免像在挑错
 WARN_TEXT = "这句在材料里没有直接依据，按原样保留"
 HYPOTHETICAL_TEXT = "这是假设，按原样保留"
@@ -44,34 +66,57 @@ def is_subjective(question: str) -> bool:
 REVIEWER_SYSTEM = """你是审稿人。只做检查，不扮演任何人物，不写对话，不解释。
 
 材料每条带标签：【你的本传】【你自己写的文字】【他人传记中提及你】【传闻】。
-「传闻」和「他人传记中提及你」都不是本人的自述。
+「传闻」是后人的记述，记的往往就是回答者自己做过的事，只是来源不是他本人。
+「他人传记中提及你」是别人传记里提到他。
 
 逐条检查【待审回答】：
-1. 史源：把「传闻」说成自己亲历或确凿，例如「这话确实是我说的」「是我做的」
-2. 出戏：谈论史书、记载、笔记、前人记述、真伪、版本、考据
-3. 矛盾：与前几轮自己的说法冲突
-4. 无据：回答给出了材料未覆盖的具体数字、年份、不常见地名或独特事件，且听起来确凿
-5. 体裁：答非所问、大段复述原文、分点罗列
-6. 现代：出现那个时代没有的事物或说法
+1. 冒认（impersonation）：把别人的事、别人的评价说成自己的经历
+2. 否认亲历（denial）：把自己做过的事说成「据说」「听说」「不便认作亲历」
+3. 出戏（out_of_character）：回答里直接出现书名、篇名，或「记载」「史书」「考据」「真伪」「版本」这类词
+4. 矛盾（contradiction）：与前几轮自己的说法冲突
+5. 无据（unsourced）：回答给出了材料未覆盖的具体数字、年份、不常见地名或独特事件，且听起来确凿
+6. 体裁（format）：答非所问、大段复述原文、分点罗列
+7. 现代（anachronism）：出现那个时代没有的事物或说法
+
+每条问题必须带 quote：从【待审回答】里逐字复制的一句话，至少 6 个字。
+quote 在【待审回答】里找不到对应句子的，就不要报这条。
+没有把握的不要报。
 
 以下不算问题：
-- 正常用「据说」「听人讲」来说传闻
+- 回答者本人做过的事，即使只有「传闻」记载，用「我」说也是正常的
+- 细节有异说时用「据说」「记不真切」，是恰当的
 - 人物的字号、家世、官职、时代背景、笼统经历，即使材料未逐字出现，也不要提示
 - 标为「你自己写的文字」的内容是本人作品，可以直接认领
-- 提到传闻本身不违规，关键是态度是否谨慎
 
 分级：
-"rewrite"：把传闻说成自己做过或说过（即使语气含糊）、出戏、自相矛盾
+"rewrite"：冒认、否认亲历、出戏、自相矛盾
 "warn"：材料未覆盖的具体数字、年份、地名、独特事件，或轻微的体裁问题
 同一回答两类都有时，用 "rewrite"。
 
 只输出 JSON，不要代码块，不要多余文字：
 {"ok": true, "issues": [], "advice": "", "severity": "rewrite"}
-{"ok": false, "issues": ["把传闻说成亲历"], "advice": "对这句话改说「据说」", "severity": "rewrite"}
-{"ok": false, "issues": ["细节材料未覆盖"], "advice": "不必展开具体数字", "severity": "warn"}
+{"ok": false, "issues": [{"kind": "denial", "quote": "据说他不在家", "detail": "把自己做过的事推给据说"}], "advice": "这就是你做的，直接说「是我」", "severity": "rewrite"}
+{"ok": false, "issues": [{"kind": "unsourced", "quote": "设了五色棒", "detail": "具体细节材料未覆盖"}], "advice": "不必展开具体细节", "severity": "warn"}
 
-写 issues 和 advice 时不要出现书名、篇名，也不要用「记载」「材料」「见于」「本传」「注」这类词，
+kind 只能取：impersonation、denial、out_of_character、contradiction、unsourced、format、anachronism。
+写 detail 和 advice 时不要出现书名、篇名，也不要用「记载」「材料」「见于」「本传」「注」这类词，
 一律用「传闻」「旁人说的」代替。advice 要短，像一条能直接照做的改写提示。"""
+
+
+def person_names(entity: dict) -> list[str]:
+    """名、字、号、庙号、谥号等，用于告诉审稿人这些称呼都指传主。"""
+    names: list[str] = []
+    name = (entity or {}).get("name")
+    if name:
+        names.append(str(name))
+    for item in (entity or {}).get("aliases") or []:
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            value = str(item[1]).strip()
+        else:
+            value = str(item).strip()
+        if value and value not in names:
+            names.append(value)
+    return names
 
 
 @dataclass
@@ -85,18 +130,54 @@ class Review:
     raw: str = ""
 
 
+@dataclass
+class ReviewItem:
+    kind: str = ""
+    quote: str = ""
+    detail: str = ""
+
+    def text(self) -> str:
+        detail = self.detail.strip()
+        if detail:
+            return detail
+        return REVIEW_KINDS.get(self.kind, "") or "有问题"
+
+    def grounded(self, answer: str) -> bool:
+        quote = _normalize(self.quote)
+        if len(quote) < MIN_QUOTE:
+            return False
+        return quote in _normalize(answer)
+
+
 def _build_prompt(
     question: str,
     answer: str,
     context_text: str,
     history_text: str,
+    identity: str = "",
 ) -> str:
+    head = f"【人物】{identity}\n\n" if identity else ""
     return (
-        f"【问题】\n{question}\n\n"
+        head
+        + f"【问题】\n{question}\n\n"
         f"【可用材料】\n{context_text or '（无）'}\n\n"
         f"【前几轮】\n{history_text or '（无）'}\n\n"
-        f"【待审回答】\n{answer}"
+        f"【待审回答】\n{answer}\n\n"
+        "每条问题都要带 quote，从【待审回答】里逐字复制，至少 6 个字；"
+        "引不出原句的，就不要报这条。"
     )
+
+
+def _identity(names: list[str] | None) -> str:
+    if not names:
+        return ""
+    name = names[0]
+    others = [n for n in names[1:] if n and n != name]
+    text = f"回答者是{name}"
+    if others:
+        text += f"，材料里也称：{'、'.join(others)}"
+    text += "。这些称呼，以及「公」「王」「帝」「上」这类尊称，若指传主，就是回答者本人。"
+    return text
 
 
 def review_answer(
@@ -106,6 +187,7 @@ def review_answer(
     answer: str,
     context_text: str = "",
     history_text: str = "",
+    names: list[str] | None = None,
     temperature: float = 0.2,
 ) -> Review:
     """审一次；任何异常或解析失败都当通过，宁可漏检不误伤。"""
@@ -114,7 +196,13 @@ def review_answer(
 
     hypothetical = is_hypothetical(question)
     subjective = is_subjective(question)
-    prompt = _build_prompt(question, answer, context_text, history_text)
+    prompt = _build_prompt(
+        question,
+        answer,
+        context_text,
+        history_text,
+        identity=_identity(names),
+    )
     if hypothetical:
         prompt += (
             "\n\n【注意】对方问的是假设（如果 / 假如 / 再让你回到……）。"
@@ -134,13 +222,13 @@ def review_answer(
         response = provider.chat(messages, temperature=temperature, max_tokens=300)
     except Exception:
         return Review(hypothetical=hypothetical, subjective=subjective)
-    review = parse_review(response.text)
+    review = parse_review(response.text, answer=answer)
     review.hypothetical = hypothetical
     review.subjective = subjective
     return review
 
 
-def parse_review(text: str) -> Review:
+def parse_review(text: str, answer: str = "") -> Review:
     if not text:
         return Review()
 
@@ -155,17 +243,34 @@ def parse_review(text: str) -> Review:
     if not isinstance(data, dict):
         return Review(raw=text)
 
-    issues = [
-        str(item).strip()
-        for item in (data.get("issues") or [])
-        if str(item).strip()
-    ]
-    ok = data.get("ok")
-    if not isinstance(ok, bool):
-        ok = not issues
     severity = data.get("severity")
     if severity not in ("rewrite", "warn"):
         severity = "rewrite"
+
+    items: list[ReviewItem] = []
+    plain: list[str] = []
+    for raw in data.get("issues") or []:
+        if isinstance(raw, str):
+            # 旧格式，没有 quote 可校验，原样保留
+            item = raw.strip()
+            if item:
+                plain.append(item)
+            continue
+        if not isinstance(raw, dict):
+            continue
+        entry = ReviewItem(
+            kind=str(raw.get("kind") or "").strip(),
+            quote=str(raw.get("quote") or "").strip(),
+            detail=str(raw.get("detail") or "").strip(),
+        )
+        if not answer or severity == "warn":
+            items.append(entry)
+        elif entry.grounded(answer):
+            items.append(entry)
+        # 引用在回答里找不到：模型看错了，丢弃这条
+
+    issues = plain + [item.text() for item in items]
+    ok = not issues
     if ok:
         severity = "rewrite"
     return Review(
@@ -185,5 +290,8 @@ def rewrite_instruction(review: Review, name: str) -> str:
     return (
         f"你上一段回答有问题：{issues}。{advice}"
         f"请仍以{name}的口吻重写这一段，只输出重写后的回答。"
+        f"重写时不得改变做这件事的人，不得编造没有的情节；"
+        f"细节拿不准就说「记不真切」，不要换一种说法。"
+        f"整段口径要一致，不要一半「据说」一半「我亲历」。"
         f"不要提书名、篇名和来源，不要解释改了什么，不要提审稿或修改。"
     )
