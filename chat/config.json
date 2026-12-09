@@ -1,5 +1,8 @@
 {
   "max_chars": 300,
+  "review": {
+    "temperature": 0.2
+  },
   "llm": {
     "provider": "ollama",
     "providers": {

@@ -13,6 +13,7 @@ DEFAULTS: dict = {
     "show_refs": True,
     "style": "mixed",  # classical / mixed / vernacular
     "script": "simp",  # simp / trad
+    "review": "compare",  # off / on / compare
 }
 
 

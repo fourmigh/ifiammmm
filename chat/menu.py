@@ -22,6 +22,7 @@ from chat.keys import getkey_lower
 from chat.llm.router import get_provider, load_config
 from chat.persona import STYLE_LABELS, list_people, load_entity
 from chat.rag_fts import FtsIndex
+from chat.review import REVIEW_LABELS
 from chat.session import run_chat
 
 COLLECTOR_DIR = Path(__file__).resolve().parent.parent / "collector"
@@ -424,6 +425,10 @@ def _start_chat(name: str, config: dict, prefs: dict) -> None:
         style=prefs.get("style", "mixed"),
         script=script,
         max_chars=int(config.get("max_chars", 300)),
+        review_mode=prefs.get("review", "compare"),
+        review_temperature=float(
+            (config.get("review") or {}).get("temperature", 0.2)
+        ),
     )
     print()
     print(" 按任意键返回菜单 …", end="", flush=True)
@@ -505,6 +510,7 @@ def settings_menu(config: dict, prefs: dict) -> None:
         spec = config["llm"]["providers"].get(current, {})
         style = prefs.get("style", "mixed")
         script = prefs.get("script", "simp")
+        review = prefs.get("review", "compare")
 
         _clear()
         _header("设置")
@@ -514,6 +520,7 @@ def settings_menu(config: dict, prefs: dict) -> None:
         print(f"  [3] 依据显示　{'开' if prefs.get('show_refs') else '关'}")
         print(f"  [4] 语体　　　{STYLE_LABELS.get(style, style)}")
         print(f"  [5] 字体　　　{'简体' if script == 'simp' else '繁体'}")
+        print(f"  [6] 审查　　　{REVIEW_LABELS.get(review, review)}")
         print()
         print("  [Q] 返回")
         print(" 按对应键执行 › ", end="", flush=True)
@@ -550,6 +557,12 @@ def settings_menu(config: dict, prefs: dict) -> None:
 
         elif key == "5":
             prefs["script"] = "trad" if script == "simp" else "simp"
+            prefs_store.save(prefs)
+
+        elif key == "6":
+            modes = ["off", "on", "compare"]
+            pos = modes.index(review) if review in modes else 0
+            prefs["review"] = modes[(pos + 1) % len(modes)]
             prefs_store.save(prefs)
 
 

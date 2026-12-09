@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import warnings
+from dataclasses import dataclass, field
 from pathlib import Path
 
 warnings.filterwarnings("ignore", category=UserWarning)
@@ -18,6 +19,7 @@ from chat.guard import check_question, check_response, retry_instruction
 from chat.llm.base import LLMResponse, Message
 from chat.persona import AVOID_UNKNOWN, build_persona
 from chat.rag_fts import keywords
+from chat.review import Review, review_answer, rewrite_instruction
 
 EXPORT_DIR = Path(__file__).resolve().parent.parent / "collector" / "exports"
 DATA_DIR = Path(__file__).resolve().parent / "data"
@@ -29,6 +31,17 @@ ROLE_LABELS = {
     "unofficial": "传闻",
     "note": "传闻",
 }
+
+
+@dataclass
+class ChatTurn:
+    """一轮对话：审查前的回答、最终回答、依据、审查结论。"""
+
+    text: str
+    original: str
+    refs: list[dict] = field(default_factory=list)
+    review: Review | None = None
+    revised: bool = False
 
 
 def normalize(text: str) -> str:
@@ -116,6 +129,17 @@ def _trim_response(text: str, limit: int) -> str:
     return cut.rstrip() + "…"
 
 
+def _history_text(history: list[Message], limit: int = 4) -> str:
+    """把最近几轮对话拼成审稿人可读的文本。"""
+    lines: list[str] = []
+    for message in history[-limit:]:
+        if message.role == "user":
+            lines.append(f"对方：{message.content}")
+        elif message.role == "assistant":
+            lines.append(f"你：{message.content}")
+    return "\n".join(lines)
+
+
 class PersonaChat:
     def __init__(
         self,
@@ -128,6 +152,9 @@ class PersonaChat:
         style: str = "mixed",
         script: str = "simp",
         max_chars: int = 300,
+        review_mode: str = "compare",
+        review_temperature: float = 0.2,
+        on_step=None,
     ) -> None:
         self.entity = entity
         self.provider = provider
@@ -138,11 +165,15 @@ class PersonaChat:
         self.style = style
         self.script = script
         self.max_chars = max_chars
+        self.review_mode = review_mode
+        self.review_temperature = review_temperature
+        self.on_step = on_step
         self.system = build_persona(entity, style=style, script=script)
 
-    def ask(self, question: str) -> tuple[LLMResponse, list[dict]]:
+    def ask(self, question: str) -> ChatTurn:
         name = self.entity.get("name", "")
         messages: list[Message] = [Message("system", self.system)]
+        context = ""
 
         # 问题里出现现代事物时，先提醒模型守住知识边界
         question_issues = check_question(question)
@@ -250,11 +281,48 @@ class PersonaChat:
                 reject=lambda text: bool(check_response(text, style=self.style)),
             )
 
+        original = response.text
+        review: Review | None = None
+        revised = False
+
+        # 审查：独立审稿人查史源、出戏、矛盾、无据；有问题让本人重写一次
+        if self.review_mode != "off" and context_items:
+            if self.on_step:
+                self.on_step("审查")
+            review = review_answer(
+                self.provider,
+                question=question,
+                answer=original,
+                context_text=context,
+                history_text=_history_text(self.history),
+                temperature=self.review_temperature,
+            )
+            # 假设或主观问题不改写，避免把「我会……」改成「听说……」
+            if (review.hypothetical or review.subjective) and review.severity == "rewrite":
+                review.severity = "warn"
+
+            if not review.ok and review.severity == "rewrite":
+                if self.on_step:
+                    self.on_step("改写")
+                rewritten = self._retry(
+                    messages,
+                    response,
+                    rewrite_instruction(review, name),
+                    reject=lambda text: bool(
+                        check_response(text, style=self.style)
+                    ),
+                )
+                if rewritten is not response:
+                    response = rewritten
+                    revised = True
+
+        final = response.text
         if self.script == "trad":
-            response.text = _to_trad(response.text)
+            final = _to_trad(final)
+            original = _to_trad(original)
 
         self.history.append(Message("user", question))
-        self.history.append(Message("assistant", response.text))
+        self.history.append(Message("assistant", final))
 
         # 依据按 (书, 角色) 去重，本传优先；非本传只在含专有名词时显示
         refs: list[dict] = []
@@ -276,7 +344,13 @@ class PersonaChat:
             if role == "note":
                 display["book"] = f"{book}注"
             refs.append(display)
-        return response, refs
+        return ChatTurn(
+            text=final,
+            original=original,
+            refs=refs,
+            review=review,
+            revised=revised,
+        )
 
     def _retry(
         self,
