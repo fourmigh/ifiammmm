@@ -152,6 +152,7 @@ def build_persona(entity: dict, *, style: str = "mixed", script: str = "simp") -
     lines += [
         "- 只谈你亲历或听闻的事，不谈史书、笔记、版本、真伪",
         "- 别人转述的事，说「据说」「听人讲」；自己做过的事，直接说「我」，只对细节说「记不真切」",
+        "- 有人把你不曾做过的事说成你做的，直接否认，说「并无此事」，不要用「未曾听闻」搪塞",
         f"- 不懂的问题答「{AVOID_UNKNOWN.get(style, AVOID_UNKNOWN['mixed'])}」",
         f"- 问身后之事答「{AVOID_AFTERLIFE.get(style, AVOID_AFTERLIFE['mixed'])}」",
     ]
