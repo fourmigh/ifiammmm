@@ -425,7 +425,7 @@ def _start_chat(name: str, config: dict, prefs: dict) -> None:
         style=prefs.get("style", "mixed"),
         script=script,
         max_chars=int(config.get("max_chars", 300)),
-        review_mode=prefs.get("review", "compare"),
+        review_mode=prefs.get("review", "off"),
         review_temperature=float(
             (config.get("review") or {}).get("temperature", 0.2)
         ),
@@ -510,7 +510,7 @@ def settings_menu(config: dict, prefs: dict) -> None:
         spec = config["llm"]["providers"].get(current, {})
         style = prefs.get("style", "mixed")
         script = prefs.get("script", "simp")
-        review = prefs.get("review", "compare")
+        review = prefs.get("review", "off")
 
         _clear()
         _header("设置")

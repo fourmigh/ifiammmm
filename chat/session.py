@@ -23,7 +23,7 @@ def run_chat(
     style: str = "mixed",
     script: str = "simp",
     max_chars: int = 300,
-    review_mode: str = "compare",
+    review_mode: str = "off",
     review_temperature: float = 0.2,
 ) -> None:
     name = entity.get("name", "")
