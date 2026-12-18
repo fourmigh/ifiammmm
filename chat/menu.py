@@ -10,6 +10,12 @@ import unicodedata
 from pathlib import Path
 
 from chat import prefs as prefs_store
+from chat.character import (
+    character_path,
+    generate_character,
+    load_character,
+    save_character,
+)
 from chat.dialog import (
     DATA_DIR,
     build_index_for,
@@ -137,7 +143,8 @@ def main_menu() -> None:
 
         print()
         print(_line())
-        print("  [D] 删除人物   [C] 收集新人物   [R] 为人物建索引   [S] 设置   [Q] 退出")
+        print("  [D] 删除人物   [C] 收集新人物   [R] 为人物建索引")
+        print("  [K] 角色卡     [S] 设置         [Q] 退出")
         print(" 按对应键执行 › ", end="", flush=True)
         key = getkey_lower()
         print()
@@ -161,6 +168,10 @@ def main_menu() -> None:
 
         if key == "r":
             _build_index_flow(people)
+            continue
+
+        if key == "k":
+            _character_flow(people, config, prefs)
             continue
 
         if key.isdigit():
@@ -495,6 +506,126 @@ def _build_index_flow(people: list[str]) -> None:
                 continue
             print(f"\r  {real}（{label}）：完成 {result['chunks']} 块")
 
+    _pause()
+
+
+# ------------------------------------------------------------------ 角色卡
+
+
+def _character_flow(people: list[str], config: dict, prefs: dict) -> None:
+    if not people:
+        _clear()
+        _header("角色卡")
+        print()
+        print("  还没有收集任何人物。")
+        _pause()
+        return
+
+    _clear()
+    _header("角色卡")
+    print()
+    for i, name in enumerate(people, 1):
+        entity = load_entity(name) or {}
+        real = entity.get("name", name)
+        data = load_character(entity)
+        traits = data.get("traits") or []
+        if traits:
+            state = f"已生成 · {len(traits)} 条"
+        elif data.get("goal"):
+            state = "已生成"
+        else:
+            state = "未生成"
+        print(f"  [{i}] " + _pad(real, 10) + state)
+    print()
+    print("  [Q] 返回")
+    print(" 按对应键执行 › ", end="", flush=True)
+    key = getkey_lower()
+    print()
+
+    if not key.isdigit():
+        return
+    index = int(key) - 1
+    if not 0 <= index < len(people):
+        return
+
+    _character_detail(people[index], config, prefs)
+
+
+def _character_detail(name: str, config: dict, prefs: dict) -> None:
+    entity = load_entity(name)
+    if not entity:
+        print(f"  无法读取 {name} 的资料。")
+        _pause()
+        return
+    real = entity.get("name", name)
+    data = load_character(entity)
+    traits = data.get("traits") or []
+    goal = data.get("goal") or ""
+    has_card = bool(traits or goal)
+    path = character_path(entity)
+
+    _clear()
+    _header(f"角色卡 · {real}")
+    print()
+    if has_card:
+        if traits:
+            print("  [你是谁]")
+            for trait in traits:
+                print(f"   - {trait}")
+        if goal:
+            print("  [你要什么]")
+            print(f"   - {goal}")
+        if path is not None:
+            print(f"\n  文件：{_rel(path)}")
+        print()
+        print("  [G] 重新生成   [Q] 返回")
+    else:
+        print("  还没有角色卡，将根据正史本传生成。")
+        print()
+        print("  [G] 生成   [Q] 返回")
+    print(" 按对应键执行 › ", end="", flush=True)
+    key = getkey_lower()
+    print()
+
+    if key != "g":
+        return
+
+    provider_key = prefs.get("provider") or config["llm"]["provider"]
+    spec = config["llm"]["providers"].get(provider_key, {})
+    model = spec.get("model", "?")
+    print(f"\n  正在生成角色卡（{provider_key} / {model}）…", end="", flush=True)
+    try:
+        provider = get_provider(config, name=provider_key)
+    except Exception as e:
+        print(f"\r  初始化模型失败：{e}")
+        _pause()
+        return
+
+    result = generate_character(entity, provider)
+    print("\r" + " " * 80 + "\r", end="", flush=True)
+    if not result or not (result.get("traits") or result.get("goal")):
+        print("  生成失败：未找到正史本传，或模型调用 / 输出解析失败")
+        if has_card:
+            print("  原角色卡保持不变。")
+        _pause()
+        return
+
+    try:
+        saved = save_character(entity, result)
+    except OSError as e:
+        print(f"  保存失败：{e}")
+        _pause()
+        return
+    print(f"  角色卡已保存：{_rel(saved) if saved else '（未知路径）'}")
+    if result.get("traits"):
+        print("   [你是谁]")
+        for trait in result["traits"]:
+            evidence = (result.get("evidence") or {}).get(trait, "")
+            suffix = f"（{evidence}）" if evidence else ""
+            print(f"    - {trait}{suffix}")
+    if result.get("goal"):
+        print("   [你要什么]")
+        print(f"    - {result['goal']}")
     _pause()
 
 
