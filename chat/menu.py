@@ -535,12 +535,13 @@ SCORE_CLOSE = 5
 
 @dataclass
 class CardCandidate:
-    """预览会话里的一张候选角色卡。"""
+    """预览会话里的一张候选角色卡；number=0 且 is_current 表示已保存的当前卡。"""
 
     card: dict
     checks: dict
     review: CharacterReview
     number: int = 0
+    is_current: bool = False
 
     @property
     def blocking_count(self) -> int:
@@ -717,7 +718,9 @@ def _character_detail(name: str, config: dict, prefs: dict) -> None:
             _generate_preview_flow(entity, config, prefs)
             return
         if key == "m":
-            if not _confirm_batch(real, BATCH_SIZE, config, prefs):
+            if not _confirm_batch(
+                real, BATCH_SIZE, config, prefs, had_card=has_card
+            ):
                 continue
             _generate_preview_flow(entity, config, prefs, batch=BATCH_SIZE)
             return
@@ -733,7 +736,14 @@ def _character_detail(name: str, config: dict, prefs: dict) -> None:
         return
 
 
-def _confirm_batch(real: str, count: int, config: dict, prefs: dict) -> bool:
+def _confirm_batch(
+    real: str,
+    count: int,
+    config: dict,
+    prefs: dict,
+    *,
+    had_card: bool = False,
+) -> bool:
     provider_key = prefs.get("provider") or config["llm"]["provider"]
     spec = config["llm"]["providers"].get(provider_key, {})
     model = spec.get("model", "?")
@@ -743,13 +753,28 @@ def _confirm_batch(real: str, count: int, config: dict, prefs: dict) -> bool:
     print()
     print(f"  模型：{provider_key} / {model}")
     print(f"  生成 {count} 张候选，每张做依据核对与独立评审。")
-    print(f"  共约 {count * 2} 次模型调用。")
+    if had_card:
+        print("  另外评审当前已保存的角色卡 1 次（在预览和评选中显示当前卡分数）。")
+        print(f"  共约 {count * 2 + 1} 次模型调用。")
+    else:
+        print(f"  共约 {count * 2} 次模型调用。")
     print()
     print("  [Y] 开始   [N] 返回")
     print(" 按对应键执行 › ", end="", flush=True)
     key = getkey_lower()
     print()
     return key == "y"
+
+
+def _build_current_candidate(
+    entity: dict, provider, card: dict
+) -> CardCandidate:
+    """核对并评审当前已保存的角色卡，作为评选基线。"""
+    checks = verify_character(entity, card)
+    review = review_character(entity, card, provider, checks)
+    return CardCandidate(
+        card=card, checks=checks, review=review, number=0, is_current=True
+    )
 
 
 def _generate_candidate(
@@ -814,6 +839,26 @@ def _candidate_summary(candidate: CardCandidate) -> str:
     return _pad(status, 12) + _pad(score, 9) + _pad(notes, 8) + evidence
 
 
+def _candidate_brief(candidate: CardCandidate) -> str:
+    """预览页里当前卡评分的一行摘要。"""
+    if not candidate.review.available:
+        return "未取得评审意见"
+    status = (
+        "通过"
+        if candidate.review.ok
+        else f"需修改 {len(candidate.review.blocking)} 处"
+    )
+    score = (
+        f"{candidate.review.score} 分"
+        if candidate.review.score is not None
+        else "未评分"
+    )
+    return (
+        f"{status} · {score} · 提示 {len(candidate.review.notes)}"
+        f" · 引文 {candidate.evidence_ok}/{candidate.trait_count}"
+    )
+
+
 def _score_close(first: CardCandidate, second: CardCandidate) -> bool:
     if not first.review.available or not second.review.available:
         return False
@@ -828,37 +873,48 @@ def _candidate_ranking_flow(
     entity: dict,
     candidates: list[CardCandidate],
     *,
+    baseline: CardCandidate | None = None,
     config: dict,
     prefs: dict,
 ) -> tuple[str, int | None]:
-    """候选评选页；返回 ("view", idx) / ("saved", idx) / ("back", None)。"""
+    """候选评选页；返回 ("view", idx) / ("saved", idx) / ("back", None)。
+
+    baseline 是当前已保存的角色卡，参与排序但不占候选编号。
+    """
     real = (entity or {}).get("name", "")
     while True:
-        ranked = _rank_candidates(candidates)
+        entries = list(candidates) + ([baseline] if baseline is not None else [])
+        ranked = _rank_candidates(entries)
         best = ranked[0]
-        best_idx = candidates.index(best)
 
         _clear()
         _header(f"候选评选 · {real}")
         print()
         for candidate in ranked:
-            key_label = str(candidate.number) if 1 <= candidate.number <= 9 else "·"
-            print(
-                f"  [{key_label}] "
-                + _pad(f"候选 {candidate.number}", 7)
-                + _candidate_summary(candidate)
-            )
+            if candidate.is_current:
+                prefix = "  [当] " + _pad("当前卡", 7)
+            else:
+                key_label = (
+                    str(candidate.number) if 1 <= candidate.number <= 9 else "·"
+                )
+                prefix = (
+                    f"  [{key_label}] " + _pad(f"候选 {candidate.number}", 7)
+                )
+            print(prefix + _candidate_summary(candidate))
         print()
         score_text = (
             f"{best.review.score} 分"
             if best.review.available and best.review.score is not None
             else "未评审"
         )
-        print(f"  推荐：[{best.number}] 候选 {best.number}（{score_text}）")
+        if best.is_current:
+            print(f"  推荐：当前卡（{score_text}，保留不替换）")
+        else:
+            print(f"  推荐：[{best.number}] 候选 {best.number}（{score_text}）")
         if not best.review.available:
-            print("  注意：推荐候选未取得评审意见")
+            print("  注意：推荐项未取得评审意见")
         elif best.review.blocking:
-            print(f"  注意：推荐候选仍有 {len(best.review.blocking)} 处硬问题")
+            print(f"  注意：推荐项仍有 {len(best.review.blocking)} 处硬问题")
         if len(ranked) >= 2 and _score_close(ranked[0], ranked[1]):
             print("  前两名分差不超过 5 分，建议先查看，再回预览按 [T] 盲评")
         print()
@@ -876,6 +932,10 @@ def _candidate_ranking_flow(
         if key == "q":
             return "back", None
         if key == "s":
+            if best.is_current:
+                print("  推荐为当前卡，保留原卡，不写盘。")
+                _pause()
+                return "saved", None
             needs_confirm = (not best.review.available) or bool(best.review.blocking)
             if needs_confirm:
                 reason = (
@@ -893,7 +953,7 @@ def _candidate_ranking_flow(
                 if confirm != "y":
                     continue
             if _save_candidate(entity, best):
-                return "saved", best_idx
+                return "saved", None
             return "back", None
 
 
@@ -919,6 +979,12 @@ def _generate_preview_flow(
         print(f"  初始化模型失败：{e}")
         _pause()
         return
+
+    baseline: CardCandidate | None = None
+    if had_card:
+        _status("  正在评审当前卡…")
+        baseline = _build_current_candidate(entity, provider, old_card)
+        _clear_line()
 
     candidates: list[CardCandidate] = []
     batch_failed = 0
@@ -975,13 +1041,25 @@ def _generate_preview_flow(
         print()
         _print_card_body(current.card, current.checks)
         _print_character_review(current.review)
+        if baseline is not None:
+            line = "  当前卡：" + _candidate_brief(baseline)
+            if (
+                baseline.review.available or current.review.available
+            ) and baseline.rank_key()[:-1] <= current.rank_key()[:-1]:
+                line += "（不差于当前候选）"
+            print()
+            print(line)
         print()
         print("  [S] 保存当前")
         if feedback:
             print("  [G] 按意见修改")
         print("  [R] 重新生成一张")
-        if len(candidates) >= 2:
-            print(f"  [B] 候选评选（共 {len(candidates)} 张）")
+        can_rank = len(candidates) >= 2 or baseline is not None
+        if can_rank:
+            if baseline is not None:
+                print("  [B] 候选评选（含当前卡）")
+            else:
+                print(f"  [B] 候选评选（共 {len(candidates)} 张）")
         print(f"  [T] 盲评（{old_label} vs 当前候选）")
         print("  [Q] 放弃")
         print(" 按对应键执行 › ", end="", flush=True)
@@ -1006,9 +1084,13 @@ def _generate_preview_flow(
                 second=("新卡", current.card),
             )
             continue
-        if key == "b" and len(candidates) >= 2:
+        if key == "b" and (len(candidates) >= 2 or baseline is not None):
             status, target = _candidate_ranking_flow(
-                entity, candidates, config=config, prefs=prefs
+                entity,
+                candidates,
+                baseline=baseline,
+                config=config,
+                prefs=prefs,
             )
             if status == "saved":
                 return
