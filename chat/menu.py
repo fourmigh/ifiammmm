@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import unicodedata
+from dataclasses import dataclass
 from pathlib import Path
 
 from chat import prefs as prefs_store
@@ -528,6 +529,56 @@ def _status(text: str) -> None:
     print(text, end="", flush=True)
 
 
+BATCH_SIZE = 3
+SCORE_CLOSE = 5
+
+
+@dataclass
+class CardCandidate:
+    """预览会话里的一张候选角色卡。"""
+
+    card: dict
+    checks: dict
+    review: CharacterReview
+    number: int = 0
+
+    @property
+    def blocking_count(self) -> int:
+        return len(self.review.blocking) if self.review.available else 99
+
+    @property
+    def notes_count(self) -> int:
+        return len(self.review.notes) if self.review.available else 0
+
+    @property
+    def evidence_bad(self) -> int:
+        return sum(1 for check in self.checks.values() if check.status != "ok")
+
+    @property
+    def evidence_ok(self) -> int:
+        return sum(1 for check in self.checks.values() if check.status == "ok")
+
+    @property
+    def trait_count(self) -> int:
+        return len(self.card.get("traits") or [])
+
+    def rank_key(self) -> tuple:
+        reviewed = 0 if self.review.available else 1
+        score = self.review.score if self.review.score is not None else -1
+        return (
+            reviewed,
+            self.blocking_count,
+            self.evidence_bad,
+            -score,
+            self.notes_count,
+            self.number,
+        )
+
+
+def _rank_candidates(candidates: list[CardCandidate]) -> list[CardCandidate]:
+    return sorted(candidates, key=lambda c: c.rank_key())
+
+
 _NO_LINE_START = "，。、；：！？）」』”’》】…"
 
 
@@ -615,14 +666,16 @@ def _print_character_review(review: CharacterReview) -> None:
     if not review.available:
         print("  独立评审：[未取得意见]")
         return
-    score = f"{review.score} 分 · " if review.score is not None else ""
-    verdict = "通过" if review.ok else "建议修改"
-    print(f"  独立评审：{score}{verdict}")
-    for issue in review.issues:
+    score = f" · {review.score} 分" if review.score is not None else ""
+    if review.ok:
+        print(f"  独立评审：[通过]{score}")
+    else:
+        print(f"  独立评审：[需修改] {len(review.blocking)} 处硬问题{score}")
+    for issue in review.blocking:
         for part in _wrap_text("   - " + issue.text(), width=74, indent="     "):
             print(part)
-    if review.advice:
-        for part in _wrap_text("   总评：" + review.advice, width=74, indent="        "):
+    for note in review.notes:
+        for part in _wrap_text("   提示：" + note.text(), width=74, indent="        "):
             print(part)
 
 
@@ -650,17 +703,23 @@ def _character_detail(name: str, config: dict, prefs: dict) -> None:
             if path is not None:
                 print(f"\n  文件：{_rel(path)}")
             print()
-            print("  [G] 重新生成   [T] 盲评（无卡 vs 当前卡）   [Q] 返回")
+            print("  [G] 重新生成   [M] 多抽 3 张候选")
+            print("  [T] 盲评（无卡 vs 当前卡）   [Q] 返回")
         else:
             print("  还没有角色卡，将根据正史本传生成。")
             print()
-            print("  [G] 生成   [Q] 返回")
+            print("  [G] 生成   [M] 多抽 3 张候选   [Q] 返回")
         print(" 按对应键执行 › ", end="", flush=True)
         key = getkey_lower()
         print()
 
         if key == "g":
             _generate_preview_flow(entity, config, prefs)
+            return
+        if key == "m":
+            if not _confirm_batch(real, BATCH_SIZE, config, prefs):
+                continue
+            _generate_preview_flow(entity, config, prefs, batch=BATCH_SIZE)
             return
         if key == "t" and has_card:
             _blind_eval_flow(
@@ -674,13 +733,185 @@ def _character_detail(name: str, config: dict, prefs: dict) -> None:
         return
 
 
-def _generate_preview_flow(entity: dict, config: dict, prefs: dict) -> None:
+def _confirm_batch(real: str, count: int, config: dict, prefs: dict) -> bool:
+    provider_key = prefs.get("provider") or config["llm"]["provider"]
+    spec = config["llm"]["providers"].get(provider_key, {})
+    model = spec.get("model", "?")
+
+    _clear()
+    _header(f"多抽 {count} 张候选 · {real}")
+    print()
+    print(f"  模型：{provider_key} / {model}")
+    print(f"  生成 {count} 张候选，每张做依据核对与独立评审。")
+    print(f"  共约 {count * 2} 次模型调用。")
+    print()
+    print("  [Y] 开始   [N] 返回")
+    print(" 按对应键执行 › ", end="", flush=True)
+    key = getkey_lower()
+    print()
+    return key == "y"
+
+
+def _generate_candidate(
+    entity: dict,
+    provider,
+    number: int,
+    *,
+    feedback: str = "",
+    previous: dict | None = None,
+    prefix: str = "  ",
+    model_label: str = "",
+) -> CardCandidate | None:
+    gen_line = f"{prefix}正在生成角色卡"
+    if model_label:
+        gen_line += f"（{model_label}）"
+    _status(gen_line + "…")
+    card = generate_character(
+        entity, provider, feedback=feedback, previous=previous
+    )
+    if not card or not (card.get("traits") or card.get("goal")):
+        _clear_line()
+        return None
+
+    _status(f"{prefix}正在核对依据…")
+    checks = verify_character(entity, card)
+    _status(f"{prefix}正在独立评审…")
+    review = review_character(entity, card, provider, checks)
+    _clear_line()
+    return CardCandidate(card=card, checks=checks, review=review, number=number)
+
+
+def _save_candidate(entity: dict, candidate: CardCandidate) -> bool:
+    try:
+        saved = save_character(entity, candidate.card)
+    except OSError as e:
+        print(f"  保存失败：{e}")
+        _pause()
+        return False
+    print(f"  角色卡已保存：{_rel(saved) if saved else '（未知路径）'}")
+    _pause()
+    return True
+
+
+def _candidate_summary(candidate: CardCandidate) -> str:
+    if not candidate.review.available:
+        status = "未取得意见"
+        score = "—"
+        notes = "提示 —"
+    else:
+        status = (
+            f"需修改 {len(candidate.review.blocking)}"
+            if candidate.review.blocking
+            else "通过"
+        )
+        score = (
+            f"{candidate.review.score} 分"
+            if candidate.review.score is not None
+            else "—"
+        )
+        notes = f"提示 {len(candidate.review.notes)}"
+    evidence = f"引文 {candidate.evidence_ok}/{candidate.trait_count}"
+    return _pad(status, 12) + _pad(score, 9) + _pad(notes, 8) + evidence
+
+
+def _score_close(first: CardCandidate, second: CardCandidate) -> bool:
+    if not first.review.available or not second.review.available:
+        return False
+    a = first.review.score
+    b = second.review.score
+    if a is None or b is None:
+        return False
+    return abs(a - b) <= SCORE_CLOSE
+
+
+def _candidate_ranking_flow(
+    entity: dict,
+    candidates: list[CardCandidate],
+    *,
+    config: dict,
+    prefs: dict,
+) -> tuple[str, int | None]:
+    """候选评选页；返回 ("view", idx) / ("saved", idx) / ("back", None)。"""
+    real = (entity or {}).get("name", "")
+    while True:
+        ranked = _rank_candidates(candidates)
+        best = ranked[0]
+        best_idx = candidates.index(best)
+
+        _clear()
+        _header(f"候选评选 · {real}")
+        print()
+        for candidate in ranked:
+            key_label = str(candidate.number) if 1 <= candidate.number <= 9 else "·"
+            print(
+                f"  [{key_label}] "
+                + _pad(f"候选 {candidate.number}", 7)
+                + _candidate_summary(candidate)
+            )
+        print()
+        score_text = (
+            f"{best.review.score} 分"
+            if best.review.available and best.review.score is not None
+            else "未评审"
+        )
+        print(f"  推荐：[{best.number}] 候选 {best.number}（{score_text}）")
+        if not best.review.available:
+            print("  注意：推荐候选未取得评审意见")
+        elif best.review.blocking:
+            print(f"  注意：推荐候选仍有 {len(best.review.blocking)} 处硬问题")
+        if len(ranked) >= 2 and _score_close(ranked[0], ranked[1]):
+            print("  前两名分差不超过 5 分，建议先查看，再回预览按 [T] 盲评")
+        print()
+        print("  [数字] 查看   [S] 保存推荐   [Q] 返回")
+        print(" 按对应键执行 › ", end="", flush=True)
+        key = getkey_lower()
+        print()
+
+        if key.isdigit():
+            target = int(key)
+            for idx, candidate in enumerate(candidates):
+                if candidate.number == target:
+                    return "view", idx
+            continue
+        if key == "q":
+            return "back", None
+        if key == "s":
+            needs_confirm = (not best.review.available) or bool(best.review.blocking)
+            if needs_confirm:
+                reason = (
+                    "未取得评审意见"
+                    if not best.review.available
+                    else f"仍有 {len(best.review.blocking)} 处硬问题"
+                )
+                print(
+                    f"  推荐候选{reason}，仍要保存？[Y] 保存 / [N] 取消",
+                    end="",
+                    flush=True,
+                )
+                confirm = getkey_lower()
+                print()
+                if confirm != "y":
+                    continue
+            if _save_candidate(entity, best):
+                return "saved", best_idx
+            return "back", None
+
+
+def _generate_preview_flow(
+    entity: dict,
+    config: dict,
+    prefs: dict,
+    *,
+    batch: int = 1,
+) -> None:
     real = entity.get("name", "")
     provider_key = prefs.get("provider") or config["llm"]["provider"]
     spec = config["llm"]["providers"].get(provider_key, {})
     model = spec.get("model", "?")
+    model_label = f"{provider_key} / {model}"
     old_card = load_character(entity)
     had_card = bool(old_card.get("traits") or old_card.get("goal"))
+    old_label = "旧卡" if had_card else "无卡"
 
     try:
         provider = get_provider(config, name=provider_key)
@@ -689,61 +920,76 @@ def _generate_preview_flow(entity: dict, config: dict, prefs: dict) -> None:
         _pause()
         return
 
-    result: dict | None = None
-    checks: dict = {}
-    review = CharacterReview(available=False)
-    feedback = ""
-    old_label = "旧卡" if had_card else "无卡"
+    candidates: list[CardCandidate] = []
+    batch_failed = 0
+
+    if batch > 1:
+        for i in range(batch):
+            candidate = _generate_candidate(
+                entity,
+                provider,
+                number=len(candidates) + 1,
+                prefix=f"  候选 {i + 1}/{batch}：",
+            )
+            if candidate is None:
+                batch_failed += 1
+                continue
+            candidates.append(candidate)
+        if not candidates:
+            print("  生成失败：未找到正史本传，或模型调用 / 输出解析失败")
+            if had_card:
+                print("  原角色卡保持不变。")
+            _pause()
+            return
+        ranked = _rank_candidates(candidates)
+        current_idx = candidates.index(ranked[0])
+    else:
+        candidate = _generate_candidate(
+            entity,
+            provider,
+            number=1,
+            prefix="  ",
+            model_label=model_label,
+        )
+        if candidate is None:
+            print("  生成失败：未找到正史本传，或模型调用 / 输出解析失败")
+            if had_card:
+                print("  原角色卡保持不变。")
+            _pause()
+            return
+        candidates.append(candidate)
+        current_idx = 0
 
     while True:
-        if result is None:
-            _status(f"  正在生成角色卡（{provider_key} / {model}）…")
-            result = generate_character(entity, provider, feedback=feedback)
-            if not result or not (result.get("traits") or result.get("goal")):
-                _clear_line()
-                print("  生成失败：未找到正史本传，或模型调用 / 输出解析失败")
-                if had_card:
-                    print("  原角色卡保持不变。")
-                _pause()
-                return
-
-            _status("  正在核对依据…")
-            checks = verify_character(entity, result)
-            _status("  正在独立评审…")
-            review = review_character(entity, result, provider, checks)
-            _clear_line()
-
-            old_now = load_character(entity)
-            old_label = (
-                "旧卡"
-                if (old_now.get("traits") or old_now.get("goal"))
-                else "无卡"
-            )
-            feedback = feedback_text(checks, review)
+        current = candidates[current_idx]
+        feedback = feedback_text(current.checks, current.review)
 
         _clear()
-        _header(f"角色卡预览 · {real}（尚未保存）")
+        title = f"角色卡预览 · {real}（尚未保存）"
+        if len(candidates) > 1 or batch > 1:
+            title += f"   候选 {current.number}/{len(candidates)}"
+        _header(title)
+        if batch_failed:
+            print()
+            print(f"  注意：有 {batch_failed} 张候选生成失败，已跳过。")
         print()
-        _print_card_body(result, checks)
-        _print_character_review(review)
+        _print_card_body(current.card, current.checks)
+        _print_character_review(current.review)
         print()
-        print("  [S] 保存")
-        print("  [G] 按评审意见重试" if feedback else "  [G] 重新生成")
-        print(f"  [T] 盲评（{old_label} vs 新卡）")
+        print("  [S] 保存当前")
+        if feedback:
+            print("  [G] 按意见修改")
+        print("  [R] 重新生成一张")
+        if len(candidates) >= 2:
+            print(f"  [B] 候选评选（共 {len(candidates)} 张）")
+        print(f"  [T] 盲评（{old_label} vs 当前候选）")
         print("  [Q] 放弃")
         print(" 按对应键执行 › ", end="", flush=True)
         key = getkey_lower()
         print()
 
         if key == "s":
-            try:
-                saved = save_character(entity, result)
-            except OSError as e:
-                print(f"  保存失败：{e}")
-                _pause()
-                return
-            print(f"  角色卡已保存：{_rel(saved) if saved else '（未知路径）'}")
-            _pause()
+            _save_candidate(entity, current)
             return
         if key == "q":
             print("  已放弃，原角色卡未改动。")
@@ -757,11 +1003,51 @@ def _generate_preview_flow(entity: dict, config: dict, prefs: dict) -> None:
                 config,
                 prefs,
                 first=("旧卡", old_now) if has_old else ("无卡", {}),
-                second=("新卡", result),
+                second=("新卡", current.card),
             )
             continue
-        if key == "g":
-            result = None
+        if key == "b" and len(candidates) >= 2:
+            status, target = _candidate_ranking_flow(
+                entity, candidates, config=config, prefs=prefs
+            )
+            if status == "saved":
+                return
+            if status == "view" and target is not None:
+                current_idx = target
+            continue
+        if key == "g" and feedback:
+            candidate = _generate_candidate(
+                entity,
+                provider,
+                number=len(candidates) + 1,
+                feedback=feedback,
+                previous=current.card,
+                prefix="  ",
+                model_label=model_label,
+            )
+            if candidate is None:
+                print("  生成失败：未找到正史本传，或模型调用 / 输出解析失败")
+                print("  当前候选保留。")
+                _pause()
+                continue
+            candidates.append(candidate)
+            current_idx = len(candidates) - 1
+            continue
+        if key == "r":
+            candidate = _generate_candidate(
+                entity,
+                provider,
+                number=len(candidates) + 1,
+                prefix="  ",
+                model_label=model_label,
+            )
+            if candidate is None:
+                print("  生成失败：未找到正史本传，或模型调用 / 输出解析失败")
+                print("  当前候选保留。")
+                _pause()
+                continue
+            candidates.append(candidate)
+            current_idx = len(candidates) - 1
             continue
 
 

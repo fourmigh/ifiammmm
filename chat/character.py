@@ -23,13 +23,15 @@ WRITER_SYSTEM = """你在为历史人物对话系统写角色卡。
 只根据提供的正史本传材料，不要用小说、影视、民间印象或你自己的知识补全。
 
 只输出 JSON，不要代码块，不要多余文字：
-{"traits": ["行为倾向，最多 3 条，每条不超过 12 字"], "goal": "面对提问者时的目的，一句话，不超过 30 字", "evidence": {"行为倾向": "本传原文短句，逐字摘录，不超过 40 字"}}
+{"traits": ["行为倾向，2 到 3 条，每条不超过 12 字"], "goal": "面对提问者时的目的，一句话，不超过 30 字", "evidence": {"行为倾向": "本传原文短句，逐字摘录，不超过 40 字"}}
 
 要求：
-- traits 写他待人处事的样子（包括疑心、记仇这类缺点），不写才能和政绩：
-  好：「多疑，先试探再表态」「对看得起的人肯低头」「记仇，反了必报」
+- traits 写他待人处事的样子，写长处也写缺点，不写才能和政绩：
+  好：「先试其意，再定去留」「被叛则怒，然惜其才」「对看得起的人肯低头」
   不好：「用兵善设伏出奇」「唯才是举」「法令严明」
 - traits 每条只写短标签，依据放进 evidence
+- 用倾向词（多、常、往往、先……再……）；不用「必」「皆」「从不」「一律」这类绝对词
+- 不要求凑满 3 条；材料只够支持 2 条就写 2 条
 - goal 写他面对提问者时想干什么，不是概括人品：
   好：「先看对方想问什么，再决定说几分」
   不好：「以务实、重才、讲法度的态度回应提问者」
@@ -201,10 +203,12 @@ def generate_character(
     temperature: float = 0.3,
     max_source_chars: int = MAX_SOURCE_CHARS,
     feedback: str = "",
+    previous: dict | None = None,
 ) -> dict:
     """调模型写一份角色卡；无本传或输出无法解析时返回空 dict。
 
-    feedback 是上一版的问题（引文未匹配、独立评审意见），重试时附在用户消息后。
+    带 feedback 重试时，若给了 previous，就把上一版角色卡一并给模型，
+    只修改有问题的条目，其余原样保留；没给 previous 则整张重写。
     """
     name = (entity or {}).get("name", "")
     source = read_source(entity, max_chars=max_source_chars)
@@ -212,7 +216,19 @@ def generate_character(
         return {}
 
     user = f"【人物】{name}\n\n【正史本传】\n{source}"
-    if feedback.strip():
+    has_previous = bool(
+        previous and (previous.get("traits") or previous.get("goal"))
+    )
+    if feedback.strip() and has_previous:
+        user += (
+            "\n\n【上一版角色卡】\n"
+            + json.dumps(_clean(previous), ensure_ascii=False, indent=2)
+            + "\n\n【上一版的问题】\n"
+            + feedback.strip()
+            + "\n\n请只修改被点名的条目；其余 traits、goal、evidence 原样保留，"
+            "不要改动措辞。仍输出完整的角色卡 JSON，不要解释。"
+        )
+    elif feedback.strip():
         user += (
             "\n\n【上一版的问题】\n"
             + feedback.strip()
