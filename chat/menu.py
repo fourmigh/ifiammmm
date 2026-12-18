@@ -665,13 +665,15 @@ def _print_card_body(card: dict, checks: dict) -> None:
 def _print_character_review(review: CharacterReview) -> None:
     print()
     if not review.available:
-        print("  独立评审：[未取得意见]")
+        print("  新候选独立评审：[未取得意见]")
         return
     score = f" · {review.score} 分" if review.score is not None else ""
     if review.ok:
-        print(f"  独立评审：[通过]{score}")
+        print(f"  新候选独立评审：[通过]{score}")
     else:
-        print(f"  独立评审：[需修改] {len(review.blocking)} 处硬问题{score}")
+        print(
+            f"  新候选独立评审：[需修改] {len(review.blocking)} 处硬问题{score}"
+        )
     for issue in review.blocking:
         for part in _wrap_text("   - " + issue.text(), width=74, indent="     "):
             print(part)
@@ -1042,7 +1044,7 @@ def _generate_preview_flow(
         _print_card_body(current.card, current.checks)
         _print_character_review(current.review)
         if baseline is not None:
-            line = "  当前卡：" + _candidate_brief(baseline)
+            line = "  当前已保存（旧卡）：" + _candidate_brief(baseline)
             if (
                 baseline.review.available or current.review.available
             ) and baseline.rank_key()[:-1] <= current.rank_key()[:-1]:
