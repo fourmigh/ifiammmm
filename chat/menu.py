@@ -15,6 +15,13 @@ from chat.character import (
     generate_character,
     load_character,
     save_character,
+    verify_character,
+)
+from chat.character_eval import questions_for, run_blind_compare
+from chat.character_review import (
+    CharacterReview,
+    feedback_text,
+    review_character,
 )
 from chat.dialog import (
     DATA_DIR,
@@ -512,6 +519,36 @@ def _build_index_flow(people: list[str]) -> None:
 # ------------------------------------------------------------------ 角色卡
 
 
+def _clear_line() -> None:
+    print("\r" + " " * 100 + "\r", end="", flush=True)
+
+
+def _status(text: str) -> None:
+    _clear_line()
+    print(text, end="", flush=True)
+
+
+_NO_LINE_START = "，。、；：！？）」』”’》】…"
+
+
+def _wrap_text(text: str, width: int = 74, indent: str = "") -> list[str]:
+    """按终端显示宽度折行，续行加 indent；标点不落在行首。"""
+    lines: list[str] = []
+    current = ""
+    current_width = 0
+    for ch in text:
+        w = 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+        if current and current_width + w > width and ch not in _NO_LINE_START:
+            lines.append(current)
+            current = indent
+            current_width = _width(indent)
+        current += ch
+        current_width += w
+    if current or not lines:
+        lines.append(current)
+    return lines
+
+
 def _character_flow(people: list[str], config: dict, prefs: dict) -> None:
     if not people:
         _clear()
@@ -551,6 +588,44 @@ def _character_flow(people: list[str], config: dict, prefs: dict) -> None:
     _character_detail(people[index], config, prefs)
 
 
+def _print_card_body(card: dict, checks: dict) -> None:
+    traits = card.get("traits") or []
+    goal = card.get("goal") or ""
+    print("  [你是谁]")
+    if traits:
+        for trait in traits:
+            print(f"   - {trait}")
+            check = checks.get(trait)
+            if check is None:
+                continue
+            if check.status == "none":
+                line = "      依据 [无依据]"
+            else:
+                line = f"      依据 [{check.label}]：{check.quote}"
+            for part in _wrap_text(line, width=74, indent=" " * 12):
+                print(part)
+    else:
+        print("   （未写）")
+    print("  [你要什么]")
+    print(f"   - {goal}" if goal else "   （未写）")
+
+
+def _print_character_review(review: CharacterReview) -> None:
+    print()
+    if not review.available:
+        print("  独立评审：[未取得意见]")
+        return
+    score = f"{review.score} 分 · " if review.score is not None else ""
+    verdict = "通过" if review.ok else "建议修改"
+    print(f"  独立评审：{score}{verdict}")
+    for issue in review.issues:
+        for part in _wrap_text("   - " + issue.text(), width=74, indent="     "):
+            print(part)
+    if review.advice:
+        for part in _wrap_text("   总评：" + review.advice, width=74, indent="        "):
+            print(part)
+
+
 def _character_detail(name: str, config: dict, prefs: dict) -> None:
     entity = load_entity(name)
     if not entity:
@@ -558,75 +633,229 @@ def _character_detail(name: str, config: dict, prefs: dict) -> None:
         _pause()
         return
     real = entity.get("name", name)
-    data = load_character(entity)
-    traits = data.get("traits") or []
-    goal = data.get("goal") or ""
-    has_card = bool(traits or goal)
     path = character_path(entity)
 
-    _clear()
-    _header(f"角色卡 · {real}")
-    print()
-    if has_card:
-        if traits:
-            print("  [你是谁]")
-            for trait in traits:
-                print(f"   - {trait}")
-        if goal:
-            print("  [你要什么]")
-            print(f"   - {goal}")
-        if path is not None:
-            print(f"\n  文件：{_rel(path)}")
-        print()
-        print("  [G] 重新生成   [Q] 返回")
-    else:
-        print("  还没有角色卡，将根据正史本传生成。")
-        print()
-        print("  [G] 生成   [Q] 返回")
-    print(" 按对应键执行 › ", end="", flush=True)
-    key = getkey_lower()
-    print()
+    while True:
+        data = load_character(entity)
+        traits = data.get("traits") or []
+        goal = data.get("goal") or ""
+        has_card = bool(traits or goal)
+        checks = verify_character(entity, data) if has_card else {}
 
-    if key != "g":
+        _clear()
+        _header(f"角色卡 · {real}")
+        print()
+        if has_card:
+            _print_card_body(data, checks)
+            if path is not None:
+                print(f"\n  文件：{_rel(path)}")
+            print()
+            print("  [G] 重新生成   [T] 盲评（无卡 vs 当前卡）   [Q] 返回")
+        else:
+            print("  还没有角色卡，将根据正史本传生成。")
+            print()
+            print("  [G] 生成   [Q] 返回")
+        print(" 按对应键执行 › ", end="", flush=True)
+        key = getkey_lower()
+        print()
+
+        if key == "g":
+            _generate_preview_flow(entity, config, prefs)
+            return
+        if key == "t" and has_card:
+            _blind_eval_flow(
+                entity,
+                config,
+                prefs,
+                first=("无卡", {}),
+                second=("当前卡", data),
+            )
+            continue
         return
 
+
+def _generate_preview_flow(entity: dict, config: dict, prefs: dict) -> None:
+    real = entity.get("name", "")
     provider_key = prefs.get("provider") or config["llm"]["provider"]
     spec = config["llm"]["providers"].get(provider_key, {})
     model = spec.get("model", "?")
-    print(f"\n  正在生成角色卡（{provider_key} / {model}）…", end="", flush=True)
+    old_card = load_character(entity)
+    had_card = bool(old_card.get("traits") or old_card.get("goal"))
+
     try:
         provider = get_provider(config, name=provider_key)
     except Exception as e:
-        print(f"\r  初始化模型失败：{e}")
+        print(f"  初始化模型失败：{e}")
         _pause()
         return
 
-    result = generate_character(entity, provider)
-    print("\r" + " " * 80 + "\r", end="", flush=True)
-    if not result or not (result.get("traits") or result.get("goal")):
-        print("  生成失败：未找到正史本传，或模型调用 / 输出解析失败")
-        if has_card:
-            print("  原角色卡保持不变。")
-        _pause()
+    result: dict | None = None
+    checks: dict = {}
+    review = CharacterReview(available=False)
+    feedback = ""
+    old_label = "旧卡" if had_card else "无卡"
+
+    while True:
+        if result is None:
+            _status(f"  正在生成角色卡（{provider_key} / {model}）…")
+            result = generate_character(entity, provider, feedback=feedback)
+            if not result or not (result.get("traits") or result.get("goal")):
+                _clear_line()
+                print("  生成失败：未找到正史本传，或模型调用 / 输出解析失败")
+                if had_card:
+                    print("  原角色卡保持不变。")
+                _pause()
+                return
+
+            _status("  正在核对依据…")
+            checks = verify_character(entity, result)
+            _status("  正在独立评审…")
+            review = review_character(entity, result, provider, checks)
+            _clear_line()
+
+            old_now = load_character(entity)
+            old_label = (
+                "旧卡"
+                if (old_now.get("traits") or old_now.get("goal"))
+                else "无卡"
+            )
+            feedback = feedback_text(checks, review)
+
+        _clear()
+        _header(f"角色卡预览 · {real}（尚未保存）")
+        print()
+        _print_card_body(result, checks)
+        _print_character_review(review)
+        print()
+        print("  [S] 保存")
+        print("  [G] 按评审意见重试" if feedback else "  [G] 重新生成")
+        print(f"  [T] 盲评（{old_label} vs 新卡）")
+        print("  [Q] 放弃")
+        print(" 按对应键执行 › ", end="", flush=True)
+        key = getkey_lower()
+        print()
+
+        if key == "s":
+            try:
+                saved = save_character(entity, result)
+            except OSError as e:
+                print(f"  保存失败：{e}")
+                _pause()
+                return
+            print(f"  角色卡已保存：{_rel(saved) if saved else '（未知路径）'}")
+            _pause()
+            return
+        if key == "q":
+            print("  已放弃，原角色卡未改动。")
+            _pause()
+            return
+        if key == "t":
+            old_now = load_character(entity)
+            has_old = bool(old_now.get("traits") or old_now.get("goal"))
+            _blind_eval_flow(
+                entity,
+                config,
+                prefs,
+                first=("旧卡", old_now) if has_old else ("无卡", {}),
+                second=("新卡", result),
+            )
+            continue
+        if key == "g":
+            result = None
+            continue
+
+
+def _print_side_answer(side: str, text: str) -> None:
+    parts = _wrap_text(text or "", width=70, indent=" " * 8)
+    print(f"    {side} > " + parts[0])
+    for part in parts[1:]:
+        print(part)
+
+
+def _blind_eval_flow(
+    entity: dict,
+    config: dict,
+    prefs: dict,
+    *,
+    first: tuple[str, dict],
+    second: tuple[str, dict],
+) -> None:
+    real = entity.get("name", "")
+    questions = questions_for(real)
+    provider_key = prefs.get("provider") or config["llm"]["provider"]
+    spec = config["llm"]["providers"].get(provider_key, {})
+    model = spec.get("model", "?")
+    style = prefs.get("style", "mixed")
+    script = prefs.get("script", "simp")
+
+    _clear()
+    _header(f"盲评对比 · {real}")
+    print()
+    print(f"  对比：{first[0]} / {second[0]}（A / B 顺序随机）")
+    print(f"  题库：{len(questions)} 题")
+    print(f"  模型：{provider_key} / {model}")
+    print(f"  共需约 {len(questions) * 2} 次模型调用。")
+    print()
+    print("  [Y] 开始   [N] 返回")
+    print(" 按对应键执行 › ", end="", flush=True)
+    key = getkey_lower()
+    print()
+    if key != "y":
         return
 
     try:
-        saved = save_character(entity, result)
-    except OSError as e:
-        print(f"  保存失败：{e}")
+        provider = get_provider(config, name=provider_key)
+    except Exception as e:
+        print(f"  初始化模型失败：{e}")
         _pause()
         return
-    print(f"  角色卡已保存：{_rel(saved) if saved else '（未知路径）'}")
-    if result.get("traits"):
-        print("   [你是谁]")
-        for trait in result["traits"]:
-            evidence = (result.get("evidence") or {}).get(trait, "")
-            suffix = f"（{evidence}）" if evidence else ""
-            print(f"    - {trait}{suffix}")
-    if result.get("goal"):
-        print("   [你要什么]")
-        print(f"    - {result['goal']}")
-    _pause()
+
+    index = None
+    if prefs.get("rag"):
+        try:
+            index = load_index(real, script)
+        except Exception:
+            index = None
+
+    def on_progress(side: str, i: int, total: int) -> None:
+        _status(f"  正在测试 {side} 版（{i}/{total}）…")
+
+    _status("  正在测试两版角色卡，请稍候 …")
+    try:
+        result = run_blind_compare(
+            entity,
+            provider,
+            index,
+            first,
+            second,
+            questions,
+            style=style,
+            script=script,
+            max_chars=int(config.get("max_chars", 300)),
+            on_progress=on_progress,
+        )
+    except Exception as e:
+        _clear_line()
+        print(f"  盲评失败：{e}")
+        _pause()
+        return
+    _clear_line()
+
+    _clear()
+    _header(f"盲评对比 · {real}（A / B 未揭晓）")
+    print()
+    for i, question in enumerate(questions):
+        print(f"  [{i + 1}] {question}")
+        _print_side_answer("A", result["a_answers"][i])
+        _print_side_answer("B", result["b_answers"][i])
+        print()
+    print("  按任意键揭晓 A / B 对应 …", end="", flush=True)
+    getkey_lower()
+    print()
+    print()
+    print(f"  A = {result['a_label']}　　B = {result['b_label']}")
+    print()
+    _pause("按任意键返回 …")
 
 
 # ------------------------------------------------------------------ 设置
