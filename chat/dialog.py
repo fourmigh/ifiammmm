@@ -15,6 +15,7 @@ try:
 except ImportError:
     _zh = None
 
+from chat.character import load_character
 from chat.guard import check_question, check_response, retry_instruction
 from chat.llm.base import LLMResponse, Message
 from chat.persona import AVOID_UNKNOWN, build_persona
@@ -154,6 +155,7 @@ class PersonaChat:
         max_chars: int = 300,
         review_mode: str = "off",
         review_temperature: float = 0.2,
+        character: dict | None = None,
         on_step=None,
     ) -> None:
         self.entity = entity
@@ -168,7 +170,11 @@ class PersonaChat:
         self.review_mode = review_mode
         self.review_temperature = review_temperature
         self.on_step = on_step
-        self.system = build_persona(entity, style=style, script=script)
+        # 显式传 {} 表示不用角色卡，便于对比；传 None 则自动读取 character.json
+        self.character = load_character(entity) if character is None else character
+        self.system = build_persona(
+            entity, style=style, script=script, character=self.character
+        )
 
     def ask(self, question: str) -> ChatTurn:
         name = self.entity.get("name", "")

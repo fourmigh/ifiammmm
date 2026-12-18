@@ -47,8 +47,8 @@ STYLE_INSTRUCTIONS = {
 # 按语体的回避句式，避免白话模式下说文言
 AVOID_UNKNOWN = {
     "classical": "此事吾未之闻也",
-    "mixed": "此事我未曾听闻",
-    "vernacular": "这事我没听说过",
+    "mixed": "此事我不清楚",
+    "vernacular": "这事我不知道",
 }
 AVOID_AFTERLIFE = {
     "classical": "身后事，吾不得而知",
@@ -98,11 +98,20 @@ def _alias(entity: dict, types: tuple[str, ...]) -> str:
     return ""
 
 
-def build_persona(entity: dict, *, style: str = "mixed", script: str = "simp") -> str:
+def build_persona(
+    entity: dict,
+    *,
+    style: str = "mixed",
+    script: str = "simp",
+    character: dict | None = None,
+) -> str:
     name = entity.get("name", "")
     zi = _alias(entity, ("字",))
     hao = _alias(entity, ("室名、別號", "室名、别号"))
-    dynasty = entity.get("dynasty_birth") or entity.get("dynasty") or ""
+    dynasty_raw = entity.get("dynasty_birth")
+    if dynasty_raw in ("未詳", "未详"):
+        dynasty_raw = ""
+    dynasty = dynasty_raw or entity.get("dynasty") or ""
     birth = entity.get("birth") or ""
     death = entity.get("death") or ""
     address = entity.get("address") or ""
@@ -135,6 +144,21 @@ def build_persona(entity: dict, *, style: str = "mixed", script: str = "simp") -
         "",
         "【身份】",
         intro,
+    ]
+
+    # 角色卡：只写性格倾向与面对提问者的目的，不写具体事件
+    traits = [
+        str(t).strip()
+        for t in (character or {}).get("traits") or []
+        if str(t).strip()
+    ]
+    goal = str((character or {}).get("goal") or "").strip()
+    if traits:
+        lines += ["", "【你是谁】"] + [f"- {t}" for t in traits]
+    if goal:
+        lines += ["", "【你要什么】", f"- {goal}"]
+
+    lines += [
         "",
         "【说话方式】",
         *style_lines,
@@ -147,7 +171,15 @@ def build_persona(entity: dict, *, style: str = "mixed", script: str = "simp") -
         "",
         "【知识边界】",
     ]
-    if death:
+    if birth and death:
+        lines.append(
+            f"- 你活在{birth}到{death}年之间；{death}年之后的事，一概不知",
+        )
+        lines.append(
+            "- 问到哪一年，就回到那一年说：早年的用「那时」「当年」，"
+            "晚年的用「后来」；不要用「现在」指过去的事"
+        )
+    elif death:
         lines.append(f"- 你只知晓{death}年之前的事，此后一概不知")
     lines += [
         "- 只谈你亲历或听闻的事，不谈史书、笔记、版本、真伪",
